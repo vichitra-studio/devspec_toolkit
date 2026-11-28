@@ -11,10 +11,12 @@ from ...core.host_schemas import (
     data_file_of,
     extension_id_of,
     find_host_schemas,
+    refused_schema_text,
     schema_file_of,
     stem_of,
     uri_of,
 )
+from ...core.loaders import read_json_object
 from ...core.registry import SchemaRegistry, get_shared_registry
 from ...core.schema_nav import effective_schema
 from ...core.scope_helpers import as_list, dict_items
@@ -118,14 +120,54 @@ def _extension_file_errors(extensions: list[Any], toolkit_root: str, spec_root: 
 
 
 def _refused_schema_error(name: str, reason: str) -> SpecError:
-    """E520 for a schema file that is not accepted.  A folder finding names its file as the finding of a spec with no manifest does (``file``)."""
-    return make_error("E520", f"Extension schema {_place_of(name)} {reason}", _place_of(name), file=_place_of(name))
+    """E520 for a schema file that is not accepted (``refused_schema_text``: the graph refuses the spec folder with the same finding).
+
+    A folder finding names its file as the finding of a spec with no manifest does (``file``).
+    """
+    return make_error("E520", refused_schema_text(name, reason), _place_of(name), file=_place_of(name))
 
 
 def _undeclared_file_error(name: str) -> SpecError:
-    """E520 for a file of the folder that no entry declares; a file not named for an extension can be declared by none, and is told the naming."""
-    hint = "" if extension_id_of(name) else f" ({_FILE_NAMING})"
-    return make_error("E520", f"{_place_of(name)}: no entry of {_MANIFEST_NAME} declares it{hint}", _place_of(name), file=_place_of(name))
+    """E520 for a file of the folder that no entry declares, with the two ways out: declare it, or delete it.
+
+    A file not named for an extension can be declared by none: it is told the naming.
+    """
+    extension_id = extension_id_of(name)
+    if extension_id:
+        ways = f"declare the extension '{extension_id}' in {_MANIFEST_NAME} (an entry with that extension_id), or delete the file"
+    else:
+        ways = f"{_FILE_NAMING}: give it the name of a file of an extension and declare that extension, or delete the file"
+    return make_error("E520", f"{_place_of(name)}: no entry of {_MANIFEST_NAME} declares it; {ways}", _place_of(name), file=_place_of(name))
+
+
+def _declared_ids(spec_root: str) -> set[str] | None:
+    """The extension ids the manifest of *spec_root* declares; ``None`` when the spec has no manifest that can be read."""
+    manifest = read_json_object(os.path.join(spec_root, _MANIFEST_NAME))
+    if manifest is None:
+        return None
+    return {ext_id for ext in dict_items(as_list(manifest.get("extensions"))) if isinstance(ext_id := ext.get("extension_id"), str)}
+
+
+def data_file_errors(toolkit_root: str, spec_root: str, name: str) -> list[SpecError]:
+    """What the folder check says of the data file *name* of ``<spec_root>/extensions`` in place of the checks of the file itself, owned by step 13.
+
+    A file that no entry of the manifest declares is told that and nothing else: no schema judges it, so a word about
+    its ``$schema`` or its shape would be advice for a file that has no place.  The data file of a refused schema is
+    not checked either: the finding of the schema file says so, and it is the answer for this file too.  Nothing for a
+    file its own checks judge (a declared file whose schema is accepted or missing, and any file of a spec whose
+    manifest is missing or cannot be read).  The caller has loaded the toolkit's registry.
+    """
+    extension_id = extension_id_of(name)
+    declared = _declared_ids(spec_root)
+    if declared is None:
+        return []
+    if extension_id not in declared:
+        return stamp_file_owner([_undeclared_file_error(name)], EXTENSION_STEP)
+    schema_name = stem_of(extension_id) + SCHEMA_SUFFIX if extension_id else None
+    refused = find_host_schemas(spec_root, get_shared_registry(toolkit_root).map).refused if schema_name else {}
+    if schema_name in refused:
+        return stamp_file_owner([_refused_schema_error(schema_name, refused[schema_name])], EXTENSION_STEP)
+    return []
 
 
 def schema_file_errors(toolkit_root: str, spec_root: str, name: str) -> list[SpecError]:

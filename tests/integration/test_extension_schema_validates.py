@@ -205,8 +205,11 @@ def _findings(capsys: pytest.CaptureFixture[str], host: Path, *, spec_root: bool
     return _report(capsys, host, spec_root=spec_root)["errors"]
 
 
-def _added(findings: list[dict[str, Any]], plain: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The findings of *findings* beyond those of *plain*, compared by code, node and owner; fails if one of *plain* is gone."""
+def _added(findings: list[dict[str, Any]], plain: list[dict[str, Any]], *, graph_built: bool = True) -> list[dict[str, Any]]:
+    """The findings of *findings* beyond those of *plain*, compared by code, node and owner; fails if one of *plain* is gone.
+
+    With the graph not built (a refused schema file) the findings of the plain example that need the graph are not said, so none is asked for.
+    """
     left = Counter(_key(finding) for finding in plain)
     added = []
     for finding in findings:
@@ -214,7 +217,7 @@ def _added(findings: list[dict[str, Any]], plain: list[dict[str, Any]]) -> list[
             left[_key(finding)] -= 1
         else:
             added.append(finding)
-    assert +left == Counter(), f"findings of the plain example that are gone: {+left}"
+    assert not graph_built or +left == Counter(), f"findings of the plain example that are gone: {+left}"
     return added
 
 
@@ -299,8 +302,10 @@ def test_the_extension_does_not_block_step_13(capsys: pytest.CaptureFixture[str]
 # --- each row of the findings table is the one difference -----------------------------------------------------------
 
 NOT_FOUND = [f"schema_not_found uri={URI}", f"{SCHEMA_PLACE} in the spec folder"]
-TWO_NOT_FOUND = [("E520", [DATA_PLACE, *NOT_FOUND]), ("E520", ["UNRESOLVED_INPUT", DATA_PLACE, *NOT_FOUND])]
-"""Today's two E520 of a file whose schema is not loaded: schema validation and canonical integrity."""
+ONE_NOT_FOUND = [("E520", [DATA_PLACE, *NOT_FOUND])]
+"""The E520 of a data file whose schema file is missing, said once: canonical integrity does not say it again (DEVSPEC-245 fix round 2, C2 and C3)."""
+NOT_BUILT = f"Until it is corrected, its data file {DATA_PLACE} is not checked and the graph of this spec is not built"
+"""The end of the one finding of a refused schema file (DEVSPEC-245 fix round 2, C2): no line names the data file as a finding of its own."""
 DRAFT_07 = "http://json-schema.org/draft-07/schema#"
 
 
@@ -326,7 +331,7 @@ CASES: dict[str, tuple[tuple[str, ...], Any, bool, list[tuple[str, list[str]]]]]
     ),
     "the entry has no schema file": (
         (), _remove(SCHEMA_PLACE), True,
-        [("E520", [MANIFEST, "Extension 'ext-01-database' has no schema", f"expected {SCHEMA_PLACE}"]), *TWO_NOT_FOUND],
+        [("E520", [MANIFEST, "Extension 'ext-01-database' has no schema", f"expected {SCHEMA_PLACE}"]), *ONE_NOT_FOUND],
     ),
     "the entry has no data file": (
         (), _remove(DATA_PLACE), True,
@@ -343,18 +348,18 @@ CASES: dict[str, tuple[tuple[str, ...], Any, bool, list[tuple[str, list[str]]]]]
     ),
     "the schema is not a JSON Schema": (
         ("schema_not_json_schema",), None, True,
-        [("E520", [f"Extension schema {SCHEMA_PLACE} is not a valid JSON Schema", "'arrray'", "/properties/tables/type"]), *TWO_NOT_FOUND],
+        [("E520", [f"Extension schema {SCHEMA_PLACE} is not a valid JSON Schema", "'arrray'", "/properties/tables/type", NOT_BUILT])],
     ),
     "the schema has an $id that is not its file name's": (
         ("schema_wrong_id",), None, True,
-        [("E520", [f"Extension schema {SCHEMA_PLACE}", 'has the "$id" "vc:ext-01-db"', f'its file name gives "$id": "{URI}"']), *TWO_NOT_FOUND],
+        [("E520", [f"Extension schema {SCHEMA_PLACE}", 'has the "$id" "vc:ext-01-db"', f'its file name gives "$id": "{URI}"', NOT_BUILT])],
     ),
     "the schema has the $id of a toolkit schema": (
         ("schema_toolkit_id",), None, True,
-        [("E520", [f"Extension schema {SCHEMA_PLACE}", 'the "$id" of a toolkit schema ("vc:core:atoms")']), *TWO_NOT_FOUND],
+        [("E520", [f"Extension schema {SCHEMA_PLACE}", 'the "$id" of a toolkit schema ("vc:core:atoms")', NOT_BUILT])],
     ),
     "the schema names a draft that is not 2020-12": (  # X3
-        (), _dialect(DRAFT_07), True, [("E520", [SCHEMA_PLACE, DRAFT_07, DRAFT_2020_12]), *TWO_NOT_FOUND],
+        (), _dialect(DRAFT_07), True, [("E520", [SCHEMA_PLACE, DRAFT_07, DRAFT_2020_12, NOT_BUILT])],
     ),
     "a required section is not a property of the schema": (
         ("section_not_in_schema",), None, True,
@@ -362,11 +367,15 @@ CASES: dict[str, tuple[tuple[str, ...], Any, bool, list[tuple[str, list[str]]]]]
     ),
 }
 
-KINDS_NOT_LOADED = frozenset({
-    "the entry has no schema file", "the entry has no data file", "the schema is not a JSON Schema", "the schema has an $id that is not its file name's",
-    "the schema has the $id of a toolkit schema", "the schema names a draft that is not 2020-12",
-})
+KINDS_NOT_LOADED = frozenset({"the entry has no schema file", "the entry has no data file"})
 """The cases that leave the data file without its kinds, so its items are no nodes: what refines them dangles, and the lock entries of their links (if the links were accepted before) are orphans."""
+SCHEMA_REFUSED = frozenset({
+    "the schema is not a JSON Schema", "the schema has an $id that is not its file name's", "the schema has the $id of a toolkit schema",
+    "the schema names a draft that is not 2020-12",
+})
+"""The cases whose schema file is refused (DEVSPEC-245 fix round 2, C2): the graph is not built until the file is corrected, so
+the one finding is the cause on the schema file, nothing follows from kinds that are not loaded, and what the graph says of the
+plain example is not said either (the words of the finding say that the graph is not built)."""
 
 LAYOUTS: dict[str, tuple[bool, bool]] = {
     # name: (the spec folder is sub/spec, --spec-root is passed)
@@ -394,12 +403,16 @@ def test_a_negative_case_adds_the_findings_of_its_row_and_nothing_else(
 ) -> None:
     deltas, edit, declared, expected = CASES[case]
     nested, spec_root = LAYOUTS[layout]
-    host = _extension_host(tmp_path / "host", *deltas, declared=declared, nested=nested)
+    built = case not in SCHEMA_REFUSED
+    # a refused schema file leaves the graph unbuilt, so the links of the host are accepted before the mistake is made, as an author's are
+    host = _extension_host(tmp_path / "host", *(deltas if built else ()), declared=declared, nested=nested)
+    for name in () if built else deltas:
+        apply_delta(host, name, _prefix(host), folder=DELTAS)
     if edit is not None:
         edit(host)
-    added = _added(_findings(capsys, host, spec_root=spec_root), _plain_findings(capsys, tmp_path, layout))
+    added = _added(_findings(capsys, host, spec_root=spec_root), _plain_findings(capsys, tmp_path, layout), graph_built=built)
     if not spec_root:  # Z4: the same host with the flag says the same, to the file and the text (``_added`` sees neither)
-        assert _whole(added) == _whole(_added(_findings(capsys, host), _plain_findings(capsys, tmp_path, "the three root flags")))
+        assert _whole(added) == _whole(_added(_findings(capsys, host), _plain_findings(capsys, tmp_path, "the three root flags"), graph_built=built))
     followed = [finding for finding in added if finding.get("owner") != STEP_13]
     added = [finding for finding in added if finding.get("owner") == STEP_13]
     # the lock holds the links of the nodes only when they were accepted before the kinds went: an edit comes after `attest`, a delta before
@@ -409,6 +422,9 @@ def test_a_negative_case_adds_the_findings_of_its_row_and_nothing_else(
     assert all("tbl-" in finding["message"] or "ds-" in finding["message"] for finding in followed), _texts(followed)
     assert {(finding["code"], finding.get("owner")) for finding in added} == {(code, STEP_13) for code, _words in expected}, added
     assert len(added) == len(expected), _texts(added)
+    assert [text for text in _texts(added) if "../" in text] == []  # no path of a finding climbs out of the spec folder
+    if not built:  # the one finding is on the schema file, and no finding is the data file's
+        assert [finding.get("file") for finding in added] == [SCHEMA_PLACE], added
     unmatched = [text.replace(str(host), "<host>") for text in _texts(added)]
     for code, words in expected:
         match = next((text for text in unmatched if all(word in text for word in words)), None)
@@ -878,7 +894,13 @@ def test_a_file_that_names_an_extension_schema_and_is_not_its_data_file_is_e520_
     for spec_root in (True, False):
         added = by_run[spec_root] = _added(_findings(capsys, host, spec_root=spec_root), plain_findings)
         named = [finding for finding in added if URI in finding["message"]]
-        assert named != [], _texts(added)
+        if relative.startswith("extensions/"):  # DEVSPEC-245 fix round 2 (C3): a file of the folder no entry declares is told that and nothing else
+            assert named == [], _texts(named)
+            told = [finding for finding in added if f"{relative}: no entry of {MANIFEST} declares it" in finding["message"]]
+            assert [(finding["code"], finding.get("owner")) for finding in told] == [("E520", STEP_13)], _texts(added)
+            assert "delete the file" in told[0]["message"]
+        else:
+            assert named != [], _texts(added)
         for finding in named:
             text = finding["message"]
             assert finding["code"] == "E520" and f"spec/{relative}" in text and DATA_PLACE in text, finding
@@ -971,8 +993,10 @@ def test_a_file_of_the_folder_named_like_a_step_file_is_step_13s_as_a_file_of_an
         assert _renamed(about, "04_notes.json", "<the file>") == expected, spec_root
         of_a_step = [finding for finding in about if str(finding.get("owner")).startswith("step:")]
         assert {finding["owner"] for finding in of_a_step} == {STEP_13}, about
-        assert [finding for finding in of_a_step if "no entry" in finding["message"] and "declares it" in finding["message"]] != [], about
-        assert [finding for finding in of_a_step if "missing_schema_uri" in finding["message"]] != [], about
+        # DEVSPEC-245 fix round 2 (C3): one finding of the file, with the two ways out; nothing about a "$schema" it does not have
+        assert len([finding for finding in of_a_step if "no entry" in finding["message"] and "declares it" in finding["message"]]) == 1, about
+        assert [finding for finding in about if "missing_schema_uri" in finding["message"]] == [], about
+        assert len(about) == 1 and "delete the file" in about[0]["message"], about
     for step in ("04", "05"):
         gate = _gate(capsys, host, step)
         seen = [finding for part in GATE_PARTS for finding in gate[part] if "04_notes.json" in json.dumps(finding)]

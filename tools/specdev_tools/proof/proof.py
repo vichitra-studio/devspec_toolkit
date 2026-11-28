@@ -21,7 +21,7 @@ from specdev_tools.core.cli_commands import known_cli_commands
 from specdev_tools.core.errors import FindingError, SpecError, make_error, refusal
 from specdev_tools.core.json_utils import resolve_effective_toolkit_root
 from specdev_tools.graph.contract import item_of
-from specdev_tools.graph.host_kinds import NAMED_IN_LINK, verifier_naming
+from specdev_tools.graph.host_kinds import NAMED_IN_LINK, declaring_schema, verifier_naming
 from specdev_tools.graph.model import Graph, Node
 from specdev_tools.graph.names import (
     API_ERROR, DERIVES_FROM, FIXTURE, FR, JOB, MANUAL_MODE, MITIGATED_BY, OBLIGATION_ROLES, REALISES, REFINES, REVIEW_ENFORCER, RULE, TASK_CRITERION,
@@ -37,7 +37,7 @@ from specdev_tools.proof.validity import (
 )
 from specdev_tools.trace.coverage import exemption
 from specdev_tools.trace.history import contained, containers_of
-from specdev_tools.verify.bind import proved_ids
+from specdev_tools.verify.bind import BindRequest, plan_bind, proved_ids, targets_of
 from specdev_tools.verify.records import Binding, Evidence, attestations_about, binding_of
 
 PROVEN = "proven"
@@ -65,6 +65,8 @@ _CAUSE = {
     NO_EVIDENCE: "no run has written evidence for it",
 }
 _FIX_FIRST = (NONZERO_EXIT, GUARD_NOT_MATCHED)
+_COMMAND, _GUARD = "<command>", "<regex>"
+"""The two things a person fills in in a ``verify bind`` command of a finding."""
 _WAY_OUT = {
     STALE_TP_VERSION: "check the pins with `specdev third-party check` and fix what it names, then run",
 }
@@ -73,12 +75,22 @@ _WAY_OUT = {
 
 @dataclass(frozen=True)
 class Shortfall:
-    """Why one verifier does not satisfy an obligation: its ``verifier``, its ``binding`` and that binding's ``stage`` (``None`` for a verifier with none) and the ``reason`` (an evidence reason, ``UNBOUND`` or ``NO_VERIFIER``)."""
+    """Why one verifier does not satisfy an obligation: its ``verifier``, its ``binding`` and that binding's ``stage`` (``None`` for a verifier with none) and the ``reason`` (an evidence reason, ``UNBOUND`` or ``NO_VERIFIER``).
+
+    ``UNBOUND`` is one of three facts.  The verifier has no binding in play: ``binding`` is ``None``.  It has bindings
+    and none proves the ``obligation``: ``binding`` is the first of them.  A binding names the obligation at a ``stage``
+    below the ``needed`` one: ``binding`` is that binding.  For the last two, ``bind`` holds the arguments of the
+    ``verify bind`` of the verifier that corrects it (``--proves ...``, with ``--id`` to write a binding again), or
+    ``None`` when ``verify bind`` refuses them or the binding it writes would not be one for the obligation.
+    """
 
     verifier: str
     binding: str | None
     reason: str
     stage: str | None = None
+    obligation: str | None = None
+    needed: str | None = None
+    bind: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -181,6 +193,39 @@ class _Prover:
         bindings = (binding_of(node, self.graph) for node in bindings_of(verifier, self.graph) if not is_retired_binding(node, self.graph))
         return [b for b in bindings if self._names(b, verifier, obligation) and stage_at_least(b.stage, needed)]
 
+    def _accepted(self, verifier: Node, needed: str, proves: tuple[str, ...], record_id: str | None = None) -> tuple[str, ...] | None:
+        """The arguments of a ``verify bind`` of *verifier* that states *proves* (as the record *record_id* when given), when the
+        command is accepted and writes a binding at the stage *needed* or above; ``None`` otherwise.
+
+        ``plan_bind`` is what the command itself asks, so an offer that passes here is not refused there (E331, E333, E767).
+        """
+        try:
+            plan = plan_bind(self.graph, BindRequest(verifier.id, (_COMMAND,), _GUARD, proves=proves, record_id=record_id))
+        except FindingError:
+            return None
+        if not stage_at_least(plan.stage, needed):
+            return None
+        return (*(("--id", record_id) if record_id else ()), *(("--proves", *proves) if proves else ()))
+
+    def _unbound(self, verifier: Node, obligation: Node | None) -> Shortfall:
+        """Which of the three facts leaves *verifier* with no binding for *obligation* (``Shortfall``), with the ``verify bind`` that corrects it.
+
+        A new binding states the obligation when the verifier can prove it, else the nodes of the obligation that it
+        can prove (what ``_names`` reads: a node the obligation contains or one that contains it).
+        """
+        live = [binding_of(node, self.graph) for node in bindings_of(verifier, self.graph) if not is_retired_binding(node, self.graph)]
+        if obligation is None or not live:
+            return Shortfall(verifier.id, None, REASON_UNBOUND)
+        needed = _needed_stage(self.graph, obligation, verifier)
+        naming = next((binding for binding in live if self._names(binding, verifier, obligation)), None)
+        if naming is not None:  # it names the obligation, so it is its stage that is below the one needed
+            again = self._accepted(verifier, needed, proved_ids(naming, self.graph), naming.id)
+            return Shortfall(verifier.id, naming.id, REASON_UNBOUND, naming.stage, obligation.id, needed, again)
+        related = contained(self.graph, obligation.id) | set(containers_of(self.graph, obligation))
+        provable = tuple(node_id for node_id in targets_of(verifier, self.graph) if node_id in related)
+        proves = (obligation.id,) if obligation.id in provable else provable
+        return Shortfall(verifier.id, live[0].id, REASON_UNBOUND, live[0].stage, obligation.id, None, self._accepted(verifier, needed, proves) if proves else None)
+
     # --- one verifier ----------------------------------------------------------------------------------------------
 
     def _ignored_in_close(self, binding: Binding) -> bool:
@@ -204,7 +249,7 @@ class _Prover:
         if not bindings and is_attested_by_person(verifier, self.graph) and not bindings_of(verifier, self.graph):
             return self._attested(verifier, obligation)
         if not bindings:
-            return _Outcome(UNBOUND, (Shortfall(verifier.id, None, REASON_UNBOUND),))
+            return _Outcome(UNBOUND, (self._unbound(verifier, obligation),))
         considered = [binding for binding in bindings if not self._ignored_in_close(binding)]
         if not considered:
             return _Outcome(NOT_REQUIRED)
@@ -361,9 +406,31 @@ def verifier_proof(
     return _combine(node.id, [outcome])
 
 
+def unbound_fact(shortfall: Shortfall) -> str:
+    """What an ``UNBOUND`` *shortfall* says of its verifier: it has no binding, none of its bindings proves the obligation, or the one that names it is below the stage the obligation needs."""
+    verifier = shortfall.verifier
+    if shortfall.binding is None:
+        return f"its verifier {verifier} has no binding"
+    if shortfall.needed is not None:
+        return f"its verifier {verifier} has the binding {shortfall.binding} at stage {shortfall.stage}, and {shortfall.obligation} needs stage {shortfall.needed}"
+    return f"its verifier {verifier} has the binding {shortfall.binding}, but no binding of {verifier} proves {shortfall.obligation}"
+
+
+def _unbound_advice(shortfall: Shortfall) -> str:
+    """The way out of an ``UNBOUND`` *shortfall*: a ``verify bind`` command the tool accepts as given, or, when no bind can help, where to look."""
+    verifier = shortfall.verifier
+    ends = f'--command "{_COMMAND}" --guard "{_GUARD}"`'
+    if shortfall.binding is None:
+        return f"bind it with `specdev verify bind {verifier} {ends}"
+    if shortfall.bind is None:
+        return f"`specdev node {verifier}` shows what it proves and its bindings"
+    how = "bind it again at that stage" if shortfall.needed is not None else "add one that does"
+    return f"{how} with `specdev verify bind {verifier} {' '.join(shortfall.bind)} {ends}"
+
+
 def _advice(shortfall: Shortfall) -> str:
     if shortfall.reason == REASON_UNBOUND:
-        return f"bind it with `specdev verify bind {shortfall.verifier} --command \"<command>\" --guard \"<regex>\"`"
+        return _unbound_advice(shortfall)
     if shortfall.binding is None:
         return f"a person attests it: run `specdev verify attest {shortfall.verifier}`"
     command = f"`specdev verify run {shortfall.binding} --stage {shortfall.stage}`"
@@ -379,7 +446,7 @@ def _way_to_a_verifier(graph: Graph, lacking: Node | None) -> str:
     if naming == NAMED_IN_LINK:
         return f"name a fixture or a job in verified_by of {lacking.id}"
     return (
-        f"the kind {lacking.kind} declares no verified_by link; declare one to a fixture or a job in the schema of its extension, "
+        f"the kind {lacking.kind} declares no verified_by link; declare one to a fixture or a job in {declaring_schema(lacking)}, "
         f"then name the verifier in verified_by of {lacking.id}"
     )
 
@@ -389,7 +456,7 @@ def _finding(graph: Graph, node: Node, shortfall: Shortfall, owners: OwnerContex
         lacking = f"{node.kind} {node.id}" + ("" if shortfall.verifier == node.id else f": {shortfall.verifier}")
         code, message = OBLIGATION_NOT_PROVEN, f"{lacking} has no verifier to prove it: {_way_to_a_verifier(graph, graph.find(shortfall.verifier))}"
     elif shortfall.reason == REASON_UNBOUND:
-        code, message = OBLIGATION_NOT_PROVEN, f"{node.kind} {node.id}: its verifier {shortfall.verifier} has no binding; {_advice(shortfall)}"
+        code, message = OBLIGATION_NOT_PROVEN, f"{node.kind} {node.id}: {unbound_fact(shortfall)}; {_advice(shortfall)}"
     else:
         what = f"binding {shortfall.binding}" if shortfall.binding else f"verifier {shortfall.verifier}"
         code, message = VERIFIER_NO_VALID_EVIDENCE, f"{node.kind} {node.id}: {what} has no valid evidence ({shortfall.reason}): {_advice(shortfall)}"

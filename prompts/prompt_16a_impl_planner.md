@@ -40,7 +40,7 @@ Instead of prose, you write the plan as a **JSON draft** and create the plan fil
 - **spec/10_governance.json**: commit message conventions, branch protection rules, and approval gate definitions that constrain how planned implementation changes will be committed
 - **spec/11_redteam.json**: threat identifiers, attack surface mappings, and severity ratings that inform the security section of the plan and the task criteria that refine each threat
 - **spec/12_ci_gates.json**: CI pipeline stage definitions, required gate checks, and failure thresholds that inform test_commands in review_requirements and verification expectations
-- **spec/13_extension_manifest.json**: the extensions the host declares, used to identify the domain specs (`spec/extensions/ext_NN_<topic>.json`) whose obligations and context nodes the pack lists under `obligations` and `extension context`
+- **spec/13_extension_manifest.json**: the extensions the host declares, used to identify the domain specs (`spec/extensions/ext_NN_<topic>.json`) whose obligations the pack lists under `obligations` (a nested one with the items that hold it in brackets) and whose context nodes, with the obligations of extensions those obligations link to, it lists under `extension context`
 
 # Operating Flow: Context Review → Synthesize → Clarify → Drift Check → Emit
 1.  **Context Review**: Determine which upstream spec artifacts and docs are required (root README map, tooling docs, architecture notes, ops runbooks). Render the 16a pack of each task of the milestone. Ingest all required upstream structured specs before proceeding.

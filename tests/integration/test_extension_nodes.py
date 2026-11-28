@@ -1002,18 +1002,21 @@ def test_a_review_pair_names_the_schema_file_its_field_comes_from(host: Path) ->
 
 
 def test_step_create_13_tells_a_missing_schema_file_from_one_that_is_refused(capsys: pytest.CaptureFixture[str], tmp_path: Path, declared: Path) -> None:
-    """Two reasons, two ways out: write the file, or read what the check says of it (and the check does say it)."""
+    """Two reasons, two ways out: write the file, or correct what the finding of the schema file says of it (and the check says the same).
+
+    DEVSPEC-245 fix round 2 (C2): the graph is not built while a schema file is refused, so the command refuses with the finding of that file.
+    """
     path = declared / "spec" / SCHEMA_PLACE
     good = path.read_text(encoding="utf-8")
     assert good.count('"vc:ext-01-database"') == 1
     path.write_text(good.replace('"vc:ext-01-database"', '"vc:ext-01-db"'), encoding="utf-8")  # there, and not the schema its name says: refused
     code, refused = _create(capsys, declared, "13", ENTRY, "--from", _draft(tmp_path))
-    assert code == 1 and "E767" in refused and SCHEMA_PLACE in refused, refused
+    assert code == 1 and "E520" in refused and f"Extension schema {SCHEMA_PLACE} has the \"$id\" \"vc:ext-01-db\"" in refused, refused
     path.unlink()
     code, missing = _create(capsys, declared, "13", ENTRY, "--from", _draft(tmp_path))
     assert code == 1 and "E767" in missing and SCHEMA_PLACE in missing, missing
     assert "missing" in missing and "missing" not in refused
-    assert "spec-check" in refused and "spec-check" not in missing
+    assert "the graph of this spec is not built" in refused and "spec-check" not in missing
     path.write_text(good.replace('"vc:ext-01-database"', '"vc:ext-01-db"'), encoding="utf-8")
     said = [finding for finding in _findings(capsys, declared) if SCHEMA_PLACE in json.dumps(finding)]
     assert [finding["code"] for finding in said if "vc:ext-01-db" in finding["message"]] != []  # the advised command says why

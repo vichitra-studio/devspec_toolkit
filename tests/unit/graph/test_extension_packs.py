@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -21,7 +22,8 @@ from specdev_tools.graph.recipes import PARENT_VIA, RecipeError, RecipeTable, Se
 
 from ..trace._lock_support import ROOT
 from ._extension import (
-    CRITERION, DATA_PLACE, DATASTORE, ENTRY, FIXTURE, PARKED_TABLE, SCHEMA_PLACE, TABLE, datastores, edit, extension_host, graph_of, table, table_fields,
+    CRITERION, DATASTORE, DATA_PLACE, ENTRY, FIXTURE, PARKED_TABLE, SCHEMA_PLACE, TABLE,
+    add_second, datastores, edit, extension_host, graph_of, second_schema, table, table_fields,
 )
 
 TABLE_DATA = json.loads((ROOT / "tools" / "graph_recipes.json").read_text(encoding="utf-8"))
@@ -196,19 +198,6 @@ def test_a_table_that_links_by_two_fields_shows_the_context_of_both_and_nothing_
     assert sorted(via) == sorted([DATASTORE, "idx-token-hash"])  # not idx-unused, and not ds-archive: only the index links to it
     assert "part_of" in via[DATASTORE] and SECOND_FIELD in via["idx-token-hash"] and all(TABLE in way for way in via.values())
     assert SECOND_FIELD not in via[DATASTORE] and "part_of" not in via["idx-token-hash"]  # each row names the field its own link is in
-
-
-@pytest.mark.parametrize("role", WITH_HOST_KINDS)
-def test_a_table_another_table_links_to_is_not_context(host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
-    """An obligation kind may link to an obligation kind of its extension (a foreign key); the section is for the context kinds."""
-    link = {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["table"], "required": False, "same_step_kinds": ["table"]}}
-    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema).update({SECOND_FIELD: link}))
-    edit(host, DATA_PLACE, lambda document: table(document).update({SECOND_FIELD: [PARKED_TABLE]}))
-    graph = graph_of(host)
-    assert [found.target for found in graph.outgoing[TABLE] if found.field == SECOND_FIELD] == [PARKED_TABLE]
-    sections, before = _both(host, plain, recipe_table, role)
-    [added] = [name for name in sections if name not in before]
-    assert sections[added] == [DATASTORE] and PARKED_TABLE not in _everything(sections)  # no criterion refines the parked table
 
 
 @pytest.mark.parametrize("role", WITH_HOST_KINDS)
@@ -692,3 +681,309 @@ def test_a_parent_hop_that_admits_every_kind_still_does_when_a_host_has_holders(
     of_the_named = [node_id for node_id in with_named if graph.by_id[node_id].kind in named]
     assert of_the_named != [] and set(of_the_named) <= set(with_any)  # the parents the toolkit's table names are still taken
     assert PARKED_TABLE in with_any and "idx-member-id" in with_any
+
+
+# --- fix round 2, C4: a nested obligation is listed with the node that holds it, whatever else the pack holds --------------------
+
+INDEX, INDEX_OF_THE_TABLE_CRITERION = "idx-token-member", "tc-token-member-index"
+GUARANTEE, PARKED_GUARANTEE = "grt-token-member-listed", "grt-member-id-listed"
+
+
+def _printed(host: Path, recipe_table: RecipeTable, role: str, section: str = OBLIGATIONS) -> list[str]:
+    """The entries of the text row *section* of the pack of *role*, as they are printed: an id, with what holds it in brackets."""
+    graph = graph_of(host)
+    text = render_text(build_pack(graph, recipe_table, role, TABLE_ITEM if role == "16b" else _start(graph, role)))
+    [line] = [line for line in text.splitlines() if line.startswith(f"{section}  ")]
+    return re.split(r", (?![^(]*\))", line[len(section):].strip())
+
+
+def _one_more_criterion(host: Path, criterion_id: str, refines: str) -> None:
+    """One more criterion of the task of ``CRITERION``, which refines *refines*; the plan item of the table realises it too (so the 16b pack holds it)."""
+
+    def refine(roadmap: dict[str, Any]) -> None:
+        for milestone in roadmap["milestones"]:
+            for task in milestone["tasks"]:
+                found = [one for one in task["acceptance_criteria"] if one["criterion_id"] == CRITERION]
+                if found:
+                    task["acceptance_criteria"].append({**copy.deepcopy(found[0]), "criterion_id": criterion_id, "refines": [refines], "verified_by": []})
+
+    def realise(plan: dict[str, Any]) -> None:
+        checklist = plan["plan"]["spec_alignment"]["checklist"]
+        item = next((one for one in checklist if one["id"] == TABLE_ITEM), None)
+        if item is None:
+            checklist.append({**copy.deepcopy(checklist[0]), "id": TABLE_ITEM, "realises": [CRITERION, criterion_id], "description": "A migration creates the table and what it holds."})
+        else:
+            item["realises"].append(criterion_id)
+
+    edit(host, "14_roadmap.json", refine)
+    edit(host, PLAN, realise)
+
+
+def _obligations_nested(schema: dict[str, Any], kind: str, id_field: str) -> dict[str, Any]:
+    """The schema of an array of nodes of an obligation *kind*, to nest in the items of another kind."""
+    properties = {
+        id_field: KEBAB, "name": {"type": "string"}, "lifecycle": LIFECYCLE,
+        "scope": {"$ref": "vc:core:graph#scope"}, "scope_reason": {"$ref": "vc:core:graph#scopeReason"},
+        "derives_from": copy.deepcopy(table_fields(schema)["derives_from"]),
+    }
+    return {
+        "type": "array",
+        "x-node": {"kind": kind, "role": "obligation-system", "contract": ["name", "scope", "scope_reason"], "id": id_field},
+        "items": {"type": "object", "additionalProperties": False, "required": [id_field, "name"], "allOf": [{"$ref": "vc:core:graph#scopeReasonRule"}], "properties": properties},
+    }
+
+
+def _guarantees_are_obligations(schema: dict[str, Any]) -> None:
+    """An index may hold ``guarantees``: nodes of an obligation kind ``guarantee`` (an obligation nested in an obligation nested in a table)."""
+    table_fields(schema)["indexes"]["items"]["properties"]["guarantees"] = _obligations_nested(schema, "guarantee", "guarantee_id")
+
+
+def _guarantee(guarantee_id: str) -> dict[str, Any]:
+    return {"guarantee_id": guarantee_id, "name": "every member id is listed", "scope": "in", "derives_from": ["fr-password-reset"]}
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_refined_index_of_a_table_that_is_refined_too_is_listed_with_the_table_in_brackets(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """The example's F5: the holder is an obligation of the pack itself, so it has a row of its own, and the index still names it."""
+    edit(host, SCHEMA_PLACE, _indexes_are_obligations)
+    edit(host, DATA_PLACE, lambda document: table(document).update(indexes=[_index(INDEX, "reset_token by member_id", "part-token-member")]))
+    _one_more_criterion(host, INDEX_OF_THE_TABLE_CRITERION, INDEX)
+    graph = graph_of(host)
+    assert (graph.by_id[INDEX].parent, [link.target for link in graph.outgoing[CRITERION] if link.field == "refines"]) == (TABLE, [TABLE])
+    rows = _printed(host, recipe_table, role)
+    assert f"{INDEX} ({TABLE})" in rows, rows
+    assert TABLE in rows, rows  # the table is refined itself: a row of its own
+    assert INDEX not in rows
+    pack = build_pack(graph, recipe_table, role, TABLE_ITEM if role == "16b" else _start(graph, role))
+    assert {entry.id: entry.holder for rows in pack.sections.values() for entry in rows if entry.holder} == {INDEX: TABLE}  # no node of a kind of the toolkit names a holder
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_an_obligation_nested_two_levels_deep_is_listed_with_both_holders_nearest_first(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """A guarantee of an index of a table: under the table a criterion refines, and under the table nothing refines (neither index is refined)."""
+
+    def write(document: dict[str, Any]) -> None:
+        table(document)["indexes"] = [{**_index(INDEX, "reset_token by member_id", "part-token-member"), "guarantees": [_guarantee(GUARANTEE)]}]
+        table(document, PARKED_TABLE)["indexes"] = [{**_index("idx-member-id", "member_credential by member_id", "part-member-id"), "guarantees": [_guarantee(PARKED_GUARANTEE)]}]
+
+    edit(host, SCHEMA_PLACE, _indexes_are_obligations)
+    edit(host, SCHEMA_PLACE, _guarantees_are_obligations)
+    edit(host, DATA_PLACE, write)
+    _one_more_criterion(host, "tc-token-member-listed", GUARANTEE)
+    _one_more_criterion(host, "tc-member-id-listed", PARKED_GUARANTEE)
+    graph = graph_of(host)
+    assert [(graph.by_id[node_id].kind, graph.by_id[node_id].parent) for node_id in (GUARANTEE, INDEX)] == [("guarantee", INDEX), ("index", TABLE)]
+    rows = _printed(host, recipe_table, role)
+    assert f"{GUARANTEE} ({INDEX}, {TABLE})" in rows, rows
+    assert f"{PARKED_GUARANTEE} (idx-member-id, {PARKED_TABLE})" in rows, rows
+    assert TABLE in rows and INDEX not in rows and "idx-member-id" not in rows and PARKED_TABLE not in rows, rows  # only what a criterion refines is a row of its own
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_two_refined_indexes_of_one_table_each_name_the_table(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """The example's two clauses of one policy: each is listed with its holder, not only the first."""
+    edit(host, SCHEMA_PLACE, _indexes_are_obligations)
+    edit(host, DATA_PLACE, lambda document: table(document, PARKED_TABLE).update(indexes=[
+        _index("idx-member-id", "member_credential by member_id", "part-member-id"), _index("idx-member-mail", "member_credential by mail", "part-member-mail"),
+    ]))
+    _one_more_criterion(host, "tc-member-id-index", "idx-member-id")
+    _one_more_criterion(host, "tc-member-mail-index", "idx-member-mail")
+    rows = _printed(host, recipe_table, role)
+    assert f"idx-member-id ({PARKED_TABLE})" in rows and f"idx-member-mail ({PARKED_TABLE})" in rows, rows
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_an_obligation_held_by_a_context_node_of_a_table_is_listed_with_the_node_and_the_table(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """Two levels where the nearer holder is a context node: a guard of a column, of the table a criterion refines and of the table nothing refines."""
+
+    def guard(guard_id: str) -> dict[str, Any]:
+        return {"guard_id": guard_id, "name": "the value is never empty", "scope": "in", "derives_from": ["fr-password-reset"]}
+
+    def write(document: dict[str, Any]) -> None:
+        _name_the_columns(document)
+        table(document)["columns"][0]["guards"] = [guard("grd-token-hash-set")]
+        table(document, PARKED_TABLE)["columns"][0]["guards"] = [guard("grd-member-set")]
+
+    edit(host, SCHEMA_PLACE, _columns_are_nodes)
+    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema)["columns"]["items"]["properties"].update(guards=_obligations_nested(schema, "guard", "guard_id")))
+    edit(host, DATA_PLACE, write)
+    _one_more_criterion(host, "tc-token-hash-guard", "grd-token-hash-set")
+    _one_more_criterion(host, "tc-member-guard", "grd-member-set")
+    graph = graph_of(host)
+    column, parked_column = graph.by_id["grd-token-hash-set"].parent, graph.by_id["grd-member-set"].parent
+    assert (graph.by_id[column].kind, graph.decls["column"].role, graph.by_id[column].parent, graph.by_id[parked_column].parent) == ("column", "context", TABLE, PARKED_TABLE)
+    rows = _printed(host, recipe_table, role)
+    assert f"grd-token-hash-set ({column}, {TABLE})" in rows, rows
+    assert f"grd-member-set ({parked_column}, {PARKED_TABLE})" in rows, rows
+    assert TABLE in rows and column not in rows and parked_column not in rows and PARKED_TABLE not in rows, rows
+
+
+@pytest.mark.parametrize("role", WITH_HOST_KINDS)
+def test_a_context_node_that_holds_a_refined_obligation_is_listed_as_context_as_it_was(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """The datastore holds the refined grant, so it is under obligations in brackets; the table is part of it, so it stays in the extension context."""
+    _a_datastore_holds_grants(host)
+    assert f"{GRANT} ({DATASTORE})" in _printed(host, recipe_table, role)
+    assert _printed(host, recipe_table, role, "extension context") == [DATASTORE]
+
+
+@pytest.mark.parametrize("form", ["json", "expand"])
+def test_the_other_forms_of_a_pack_say_of_a_holder_what_they_said(host: Path, recipe_table: RecipeTable, form: str) -> None:
+    """The brackets are of the text row: the JSON rows keep their keys, and the expanded text marks a holder that is not refined itself."""
+    _refine_the_index_of_the_parked_table(host)
+    _one_more_criterion(host, INDEX_OF_THE_TABLE_CRITERION, INDEX)
+    graph = graph_of(host)
+    pack = build_pack(graph, recipe_table, "16a", _start(graph, "16a"), expand=form == "expand")
+    if form == "json":
+        rows = {row["id"]: row for row in pack_to_dict(pack)["sections"][OBLIGATIONS]}
+        assert all(set(row) == {"id", "kind", "step", "label", "via"} for row in rows.values())
+        assert rows[PARKED_TABLE]["via"] == f"{PARENT_VIA}idx-member-id" and rows[TABLE]["via"].startswith("refines out ")
+    else:
+        lines = render_text(pack).splitlines()
+        assert f"  {PARKED_TABLE} ({PARENT_VIA}idx-member-id)" in lines and f"  {TABLE}" in lines and f"  {INDEX}" in lines
+
+
+# --- fix round 2, C5: an obligation of an extension that an obligation of the pack links to is in the extension context ----------
+
+CONTEXT = "extension context"
+AUDIT_TABLE, AUDIT_CRITERION = "tbl-reset-audit", "tc-reset-audit-table"
+TABLE_LINK = {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["table"], "required": False, "same_step_kinds": ["table"]}}
+
+
+def _tables_link_to_tables(host: Path, links: dict[str, list[str]], *, audit: bool = False) -> None:
+    """Give a table the link field ``depends_on`` to tables and write *links* (table id to the tables it depends on); with *audit* a third table that a criterion refines."""
+
+    def write(document: dict[str, Any]) -> None:
+        archive = {**document["datastores"][0], "datastore_id": "ds-archive", "name": "Archive store"}
+        document["datastores"].append(archive)
+        table(document, PARKED_TABLE)["part_of"] = ["ds-archive"]  # what the parked table links to in turn
+        if audit:
+            document["tables"].append({**copy.deepcopy(table(document)), "table_id": AUDIT_TABLE, "name": "reset_audit", "verified_by": []})
+        for holder, targets in links.items():
+            table(document, holder)[SECOND_FIELD] = targets
+
+    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema).update({SECOND_FIELD: copy.deepcopy(TABLE_LINK)}))
+    edit(host, DATA_PLACE, write)
+    _plan_the_table(host)
+    if audit:
+        _one_more_criterion(host, AUDIT_CRITERION, AUDIT_TABLE)
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_table_that_a_table_of_the_pack_links_to_is_in_the_extension_context(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """One hop: the parked table is listed, the datastore only the parked table is part of is not."""
+    _tables_link_to_tables(host, {TABLE: [PARKED_TABLE]})
+    graph = graph_of(host)
+    assert [found.target for found in graph.outgoing[TABLE] if found.field == SECOND_FIELD] == [PARKED_TABLE]
+    assert [found.target for found in graph.outgoing[PARKED_TABLE] if found.field == "part_of"] == ["ds-archive"]
+    assert sorted(_printed(host, recipe_table, role, CONTEXT)) == sorted([DATASTORE, PARKED_TABLE])
+    assert PARKED_TABLE not in _printed(host, recipe_table, role)  # no criterion refines it: it is no obligation of the pack
+    pack = build_pack(graph, recipe_table, role, TABLE_ITEM if role == "16b" else _start(graph, role))
+    assert "ds-archive" not in pack.node_ids
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_table_two_tables_of_the_pack_link_to_is_listed_once_and_a_table_of_the_pack_is_not_listed_again(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    _tables_link_to_tables(host, {TABLE: [PARKED_TABLE, AUDIT_TABLE], AUDIT_TABLE: [PARKED_TABLE]}, audit=True)
+    obligations, context = _printed(host, recipe_table, role), _printed(host, recipe_table, role, CONTEXT)
+    assert TABLE in obligations and AUDIT_TABLE in obligations
+    assert context.count(PARKED_TABLE) == 1, context
+    assert AUDIT_TABLE not in context, context  # it is under obligations already
+    assert sorted(context) == sorted([DATASTORE, PARKED_TABLE])
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_an_obligation_of_one_extension_that_an_obligation_of_another_links_to_is_in_the_extension_context(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """The reproduction's shape: a cache of a second extension (an obligation a criterion refines) relies on two tables of the first."""
+    relies_on = {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["table"], "required": False}}
+    cache = {"cache_id": "cache-reset-attempts", "name": "Reset attempts", "derives_from": [COMPONENT], "scope": "in", "relies_on": [TABLE, PARKED_TABLE]}
+    add_second(host, second_schema(role="obligation-system", relies_on=relies_on), cache)
+    _plan_the_table(host)
+    _one_more_criterion(host, "tc-reset-attempts-cache", "cache-reset-attempts")
+    graph = graph_of(host)
+    assert sorted(found.target for found in graph.outgoing["cache-reset-attempts"] if found.field == "relies_on") == sorted([TABLE, PARKED_TABLE])
+    obligations, context = _printed(host, recipe_table, role), _printed(host, recipe_table, role, CONTEXT)
+    assert "cache-reset-attempts" in obligations and TABLE in obligations and PARKED_TABLE not in obligations
+    assert sorted(context) == sorted([DATASTORE, PARKED_TABLE])  # the table under obligations is not listed again
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_host_whose_tables_link_to_tables_only_gets_the_section_when_a_table_of_the_pack_links_to_one(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """No link of a table names a context kind, so its packs had no such section: a pack with no link between tables is what it was, and one with a link lists the table."""
+
+    def text() -> str:
+        graph = graph_of(host)
+        return render_text(build_pack(graph, recipe_table, role, TABLE_ITEM if role == "16b" else _start(graph, role)))
+
+    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema)["part_of"].update({"x-link": {"kinds": ["component"], "required": True}}))
+    edit(host, DATA_PLACE, lambda document: [item.update(part_of=[COMPONENT]) for item in document["tables"]])
+    _plan_the_table(host)
+    before = text()
+    assert f"\n{CONTEXT} " not in before
+    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema).update({SECOND_FIELD: copy.deepcopy(TABLE_LINK)}))
+    assert graph_of(host).decls["table"].links != () and text() == before  # the field is declared and no table uses it
+    edit(host, DATA_PLACE, lambda document: table(document).update({SECOND_FIELD: [PARKED_TABLE]}))
+    assert _printed(host, recipe_table, role, CONTEXT) == [PARKED_TABLE]
+    assert [line for line in text().splitlines() if not line.startswith(CONTEXT)] == before.splitlines()
+
+
+PACKS_BEFORE = {
+    "16a": (
+        "pack 16a for task-implement-password-reset-confirm (task, step 14)\n"
+        "core criteria      ms-account-recovery, tc-confirm-expired-token, tc-confirm-reused-token, tc-reset-token-table\n"
+        "obligations        ac-password-reset-3 (fr-password-reset), inv-reset-token-single-use, tbl-reset-token\n"
+        "extension context  ds-identity\n"
+        "APIs and errors    api-password-reset-confirm, err-password-reset-confirm-token-expired\n"
+        "lineage            con-staged-delivery, need-fewer-reset-tickets (sh-support-lead), risk-reset-link-takeover, scope-password-reset, seg-registered-member, cap-account-recovery, fr-password-reset\n"
+        "assumptions        asm-member-controls-email\n"
+        "needs              need-fewer-reset-tickets\n"
+        "constraints        inv-reset-token-single-use, nfr-latency-reset-email\n"
+        "threats            ec-token-at-expiry-second, threat-reset-token-replay\n"
+        "delivery           conn-identity-to-mailrelay, identity-service, ci, contract-tests, secret-mailrelay-api-key, secret-reset-token-signing-key, job-contract-tests, scaffold-password-reset-confirm\n"
+        "dependencies       none\n"
+        "third parties      tp-argon2 0.41.1, tp-mailrelay api-v3\n"
+        "verifiers          fix-password-reset-expired-token, fix-password-reset-reused-token, ver-password-reset-expired-token\n"
+        "universal          term-reset-token, rule-contract-tests-on-every-pr, rule-security-review-of-token-handling, rule-spec-check-on-every-pr, 15_scaffold.json\n"
+        "ambiguity report   none outside the pack"
+    ),
+    "16b": (
+        "pack 16b for RESET_TOKEN_TABLE_01 (plan-item, step 16a)\n"
+        "core criteria      tc-reset-token-table (task-implement-password-reset-confirm, ms-account-recovery)\n"
+        "obligations        tbl-reset-token\n"
+        "extension context  ds-identity\n"
+        "APIs and errors    none\n"
+        "lineage            scope-password-reset, cap-account-recovery, fr-password-reset\n"
+        "assumptions        asm-member-controls-email\n"
+        "constraints        none\n"
+        "threats            none\n"
+        "delivery           none\n"
+        "dependencies       none\n"
+        "third parties      none\n"
+        "verifiers          fix-password-reset-reused-token\n"
+        "universal          term-reset-token, rule-contract-tests-on-every-pr, rule-security-review-of-token-handling, rule-spec-check-on-every-pr, 15_scaffold.json\n"
+        "ambiguity report   none outside the pack"
+    ),
+    "16c": (
+        "pack 16c for ms-account-recovery (roadmap-milestone, step 14)\n"
+        "core criteria      milestone-account-recovery, task-implement-password-reset-confirm, tc-confirm-expired-token, tc-confirm-reused-token, tc-reset-token-table, anchor-ms-account-recovery, PWRESET_CONFIRM_EXPIRED_01, RESET_TOKEN_TABLE_01\n"
+        "obligations        ac-password-reset-3 (fr-password-reset), inv-reset-token-single-use, tbl-reset-token\n"
+        "extension context  ds-identity\n"
+        "APIs and errors    api-password-reset-confirm, err-password-reset-confirm-token-expired\n"
+        "lineage            scope-password-reset, cap-account-recovery, fr-password-reset\n"
+        "constraints        inv-reset-token-single-use, nfr-latency-reset-email\n"
+        "threats            ec-token-at-expiry-second, threat-reset-token-replay\n"
+        "delivery           conn-identity-to-mailrelay, identity-service, ci, contract-tests, secret-mailrelay-api-key, secret-reset-token-signing-key, job-contract-tests, scaffold-password-reset-confirm\n"
+        "dependencies       none\n"
+        "third parties      tp-argon2 0.41.1, tp-mailrelay api-v3\n"
+        "verifiers          fix-password-reset-expired-token, fix-password-reset-reused-token, ver-password-reset-expired-token\n"
+        "universal          term-reset-token, rule-contract-tests-on-every-pr, rule-security-review-of-token-handling, rule-spec-check-on-every-pr, 15_scaffold.json\n"
+        "ambiguity report   none outside the pack"
+    ),
+}
+"""The packs of the example with the extension (the plan item of the table added), as the tree before fix round 2 printed them: no obligation of it links to an obligation of an extension."""
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_pack_with_no_link_to_an_obligation_of_an_extension_is_what_it_was_byte_for_byte(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    _plan_the_table(host)
+    graph = graph_of(host)
+    assert render_text(build_pack(graph, recipe_table, role, TABLE_ITEM if role == "16b" else _start(graph, role))) == PACKS_BEFORE[role]

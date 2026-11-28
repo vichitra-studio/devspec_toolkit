@@ -69,7 +69,7 @@ from .validators import (
 
 
 from ..core.step_paths import EXTENSION_STEP, get_step_from_path, is_extension_file, refine_impl_context_substep
-from .validators.step_13 import folder_errors_of_a_walk, schema_file_errors
+from .validators.step_13 import data_file_errors, folder_errors_of_a_walk, schema_file_errors
 from .validators.step_16 import is_legacy_closed_plan
 
 
@@ -106,7 +106,9 @@ def validate_file(
     (``step_paths.is_extension_file``).
     The data file of an extension is judged by the schema its file name gives and by no other, and that schema judges
     no other file (``schema_uri_problem``).  A schema file of the ``extensions`` folder is no spec artifact: the answer
-    for it is what the folder check says of that file (``step_13.schema_file_errors``).
+    for it is what the folder check says of that file (``step_13.schema_file_errors``).  For a caller that validates
+    the whole folder (``schema_spec_root`` given) a data file that no entry of the manifest declares, or whose schema
+    file is refused, is not judged either: the one finding of the folder check is the answer (``step_13.data_file_errors``).
     """
     known_root = schema_spec_root or spec_root
     host_root = spec_root_for(path, known_root)
@@ -115,8 +117,14 @@ def validate_file(
         get_shared_registry(repo_root)  # bootstrap probe — fires schema_registry_bootstrap_failed before the helper
     except (OSError, json.JSONDecodeError, ValueError, TypeError) as e:
         return [make_error("E520", f"{path}: schema_registry_bootstrap_failed detail={str(e)}")]
-    if path.endswith(SCHEMA_SUFFIX) and is_file_of_the_folder(path, known_root) and os.path.isfile(path):
-        return schema_file_errors(repo_root, host_root, os.path.basename(path))
+    if is_file_of_the_folder(path, known_root) and os.path.isfile(path):
+        if path.endswith(SCHEMA_SUFFIX):
+            return schema_file_errors(repo_root, host_root, os.path.basename(path))
+        # In a walk of the folder the folder check answers for a file no entry declares and for the data file of a
+        # refused schema (one finding each); asked about the file alone, its own checks answer as they always did.
+        spoken_for = data_file_errors(repo_root, host_root, os.path.basename(path)) if schema_spec_root is not None else []
+        if spoken_for:
+            return spoken_for
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -195,11 +203,13 @@ def validate_file(
         )
         if deep_errors:
             # The manifest's findings about an entry or a file keep their place: the step gate tells them apart by it.
+            # A finding about a file of the folder is that file's and names it: it is said in its own words, the same
+            # whichever file the check ran on (the manifest, the file itself) and whoever says it (the graph too).
             place_kept = step == EXTENSION_STEP
             for de in deep_errors:
                 enhanced_errors.append(
                     SpecError(
-                        code=de.code, message=f"{path}: {de.message}", path=de.path,
+                        code=de.code, message=de.message if place_kept and de.file is not None else f"{path}: {de.message}", path=de.path,
                         jq_path=de.jq_path if place_kept else None, node_id=de.node_id if place_kept else None,
                         file=de.file,
                     )
@@ -301,6 +311,7 @@ def validate_dir(repo_root: str, spec_dir: str, project_canon_dir: str | None = 
                 require_manifest_schema_registration=True,
                 project_canon_dir=project_canon_dir,
                 spec_root=known_root,
+                extension_schema_errors=False,
             )
         )
 

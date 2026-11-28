@@ -194,6 +194,20 @@ def missing_schema_text(uri: str) -> str | None:
     )
 
 
+def refused_schema_text(name: str, reason: str) -> str:
+    """The words of the one finding for the schema file *name* of the extensions folder that is refused for *reason* (``HostSchemas.refused``).
+
+    One mistake in a schema file is one finding, on that file.  What follows from it is said here and not as findings
+    of other files: the data file of the extension is judged by no schema, and no graph is built of the spec folder
+    (the kinds of the file are unknown, so every link to one of them would read as a mistake of the node that holds it).
+    The step-13 validator and the graph say it in these words, so the step gate counts it once.
+    """
+    return (
+        f"Extension schema {EXTENSIONS_DIR_NAME}/{name} {reason}. Until it is corrected, its data file "
+        f"{EXTENSIONS_DIR_NAME}/{name[: -len(SCHEMA_SUFFIX)]}{DATA_SUFFIX} is not checked and the graph of this spec is not built"
+    )
+
+
 @dataclass(frozen=True)
 class HostSchema:
     """One accepted extension schema: its URI (its ``$id``), its file (absolute) and the parsed document."""

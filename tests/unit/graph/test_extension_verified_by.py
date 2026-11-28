@@ -165,6 +165,17 @@ def test_the_advice_for_a_kind_that_declares_no_verified_by_names_the_schema_of_
     assert VERIFIED_BY in advice and "schema" in advice and "table" in advice
 
 
+def test_the_e745_of_a_kind_that_declares_no_verified_by_names_the_schema_file_of_the_kind(host: Path) -> None:
+    """Fix round 2, C6: the file to edit, named as the other findings of an extension name it."""
+    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema).pop(VERIFIED_BY))
+    edit(host, DATA_PLACE, lambda document: table(document).pop(VERIFIED_BY))
+    message = _e745(host)[(CRITERION, f"refines->{TABLE}")]
+    assert message == (
+        f"task criterion {CRITERION} refines {TABLE} but no verifier can prove a table: the kind declares no verified_by link; declare a verified_by link to a fixture or a job "
+        f"on the kind table in {SCHEMA_PLACE}, then name a verifier of {CRITERION} in verified_by of {TABLE}"
+    )
+
+
 # --- a verifier that only an extension node names is used (E742) --------------------------------------------------------
 
 

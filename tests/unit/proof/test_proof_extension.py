@@ -20,8 +20,8 @@ from specdev_tools.proof.validity import NO_EVIDENCE, STALE_HASH
 from specdev_tools.verify.bind import BindRequest, plan_bind, proved_ids, targets_of
 from specdev_tools.verify.run import milestone_binding_ids
 from unit.graph._extension import (
-    CRITERION, DATA_PLACE, DATASTORE, DECLARE, DELTAS, ENTRY, EXTENSION, FIXTURE, PARKED_TABLE, REFINE, ROADMAP, SCHEMA_PLACE, STEP_13, TABLE, criterion,
-    table, table_fields,
+    CRITERION, DATA_PLACE, DATASTORE, DECLARE, DELTAS, ENTRY, EXTENSION, FIXTURE, PARKED_TABLE, REFINE, ROADMAP, SCHEMA_PLACE, SECOND_SCHEMA_PLACE, STEP_13, TABLE,
+    add_second, criterion, second_schema, table, table_fields,
 )
 
 from unit.lifecycle._milestone_support import cli_run
@@ -234,6 +234,28 @@ def test_a_table_of_a_kind_with_no_verified_by_is_told_to_declare_the_link_in_th
     advice = message.split(": ", 1)[1]
     assert OLD_ADVICE not in message and "that verifies it" not in advice
     assert VERIFIED_BY in advice and "schema" in advice and "table" in advice
+
+
+def test_the_advice_to_declare_the_link_names_the_schema_file_of_the_kind(tmp_path: Path) -> None:
+    """Fix round 2, C6: the author is sent to the file to edit, named as the other findings of an extension name it."""
+    host = _host(tmp_path)
+    edit_doc(host, SCHEMA_PLACE, lambda schema: table_fields(schema).pop(VERIFIED_BY))
+    _table(host, lambda item: item.pop(VERIFIED_BY))
+    assert SCHEMA_PLACE == "extensions/ext_01_database.schema.json"
+    assert _message(host, TABLE) == (
+        f"table {TABLE} has no verifier to prove it: the kind table declares no verified_by link; "
+        f"declare one to a fixture or a job in {SCHEMA_PLACE}, then name the verifier in verified_by of {TABLE}"
+    )
+
+
+def test_the_schema_file_named_is_the_one_of_the_extension_the_kind_is_of(tmp_path: Path) -> None:
+    """Two extensions: a cache of the second, an obligation of a kind with no ``verified_by``, is sent to the schema file of the second."""
+    host = _host(tmp_path)
+    add_second(host, second_schema(role="obligation-system"), {"cache_id": "cache-reset-attempts", "name": "Reset attempts", "derives_from": ["identity-service"], "scope": "in"})
+    assert graph_of(host).by_id["cache-reset-attempts"].role == "obligation-system"
+    message = _message(host, "cache-reset-attempts")
+    assert message.startswith("cache cache-reset-attempts has no verifier to prove it: the kind cache declares no verified_by link; ")
+    assert f" in {SECOND_SCHEMA_PLACE}, " in message and SCHEMA_PLACE not in message and "the schema of its extension" not in message
 
 
 def test_the_advice_for_a_toolkit_obligation_is_as_before(tmp_path: Path) -> None:

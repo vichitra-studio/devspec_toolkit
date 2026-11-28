@@ -1,0 +1,52 @@
+{
+  "$schema": "vc:ext-02-reset-mail",
+  "id": "ext-reset-mail-v1",
+  "owner": "engineering",
+  "created_at": "2026-11-28T00:00:00Z",
+  "channels": [
+    {
+      "channel_id": "chan-reset-mail",
+      "name": "Reset mail channel",
+      "sender_address": "no-reply@accounts.example",
+      "retry_limit": 3,
+      "derives_from": [
+        "seed-accounts"
+      ],
+      "relies_on": [
+        "tp-mailrelay"
+      ]
+    }
+  ],
+  "delivery_rules": [
+    {
+      "rule_id": "dr-one-link-per-request",
+      "statement": "Each reset request sends exactly one mail, and that mail carries exactly one reset link.",
+      "derives_from": [
+        "fr-password-reset-request"
+      ],
+      "part_of": [
+        "chan-reset-mail"
+      ],
+      "relies_on": [
+        "pol-reset-token-validity"
+      ]
+    },
+    {
+      "rule_id": "dr-link-lifetime-stated",
+      "statement": "The mail states how long the link works, and the stated time equals the lifetime of the token.",
+      "derives_from": [
+        "fr-password-reset-request"
+      ],
+      "part_of": [
+        "chan-reset-mail"
+      ],
+      "relies_on": [
+        "pol-reset-token-validity"
+      ]
+    }
+  ],
+  "content_checks": [
+    "Check that the rendered mail holds one link and no token outside that link."
+  ],
+  "canonical_refs_used": []
+}

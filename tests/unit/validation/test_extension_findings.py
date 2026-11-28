@@ -376,8 +376,19 @@ def test_the_schema_of_a_data_file_is_the_uri_its_file_name_gives(spec: Path, ca
 
 
 def test_a_data_file_whose_schema_is_refused_is_the_same_e520(spec: Path) -> None:
+    """Asked about the data file alone, the answer is the E520 of a schema that is not found, as when the file is missing."""
     _edit(spec / "extensions" / SCHEMA_NAME, lambda document: document.update({"$id": "vc:ext-01-db"}))
-    _one(_validate_data_file(spec, schema_spec_root=str(spec)), "E520", f"schema_not_found uri={URI}", f"{SCHEMA_PLACE} in the spec folder")
+    _one(_validate_data_file(spec, spec_root=str(spec)), "E520", f"schema_not_found uri={URI}", f"{SCHEMA_PLACE} in the spec folder")
+
+
+def test_in_a_walk_of_the_folder_the_data_file_of_a_refused_schema_is_no_finding_of_its_own(tmp_path: Path) -> None:
+    """DEVSPEC-245 fix round 2 (C2): the one finding is the cause, on the schema file; its words say the data file is not checked."""
+    host = _host_spec(tmp_path)
+    _edit(host / "extensions" / SCHEMA_NAME, lambda document: document.update({"$id": "vc:ext-01-db"}))
+    walked = _validate_data_file(host, schema_spec_root=str(host))
+    assert [(error.code, error.file, error.owner) for error in walked] == [("E520", SCHEMA_PLACE, STEP_13)], _found(walked)
+    assert "schema_not_found" not in walked[0].message
+    assert f"its data file {DATA_PLACE} is not checked" in walked[0].message and "the graph of this spec is not built" in walked[0].message
 
 
 def test_the_integrity_finding_of_an_extension_file_names_the_folder_and_belongs_to_step_13(spec: Path) -> None:
@@ -481,9 +492,10 @@ def test_a_folder_with_the_extension_has_the_findings_of_the_folder_without_it(t
     assert _folder_findings(_host_spec(tmp_path)) == _folder_findings(plain)
 
 
-def test_a_folder_whose_extension_lost_its_schema_has_three_more_findings_and_the_lock_entries_of_its_nodes(tmp_path: Path) -> None:
-    """One of the manifest (the entry has no schema) and the two of the data file (schema validation, canonical integrity).
+def test_a_folder_whose_extension_lost_its_schema_has_two_more_findings_and_the_lock_entries_of_its_nodes(tmp_path: Path) -> None:
+    """One of the manifest (the entry has no schema) and one of the data file (schema validation).
 
+    DEVSPEC-245 fix round 2 (C2, C3): no line is printed twice, so canonical integrity does not say the data file's finding again.
     Piece B: with no schema the items of the data file are no nodes, so each accepted link of theirs is a lock entry with no link (E762).
     """
     host = _host_spec(tmp_path)
@@ -492,14 +504,15 @@ def test_a_folder_whose_extension_lost_its_schema_has_three_more_findings_and_th
     assert {entry.source for entry in held} == set(EXTENSION_NODES)
     (host / "extensions" / SCHEMA_NAME).unlink()
     added = [make for make in _folder_findings(host) if make not in before]
-    assert [code for code, _text in added] == ["E520", "E520", "E520", *["E762"] * len(held)]
+    assert [code for code, _text in added] == ["E520", "E520", *["E762"] * len(held)]
     for entry in held:
         assert [text for code, text in added if code == "E762" and f"{entry.source}, field {entry.field}, target '{entry.target}'" in text] != []
     texts = [text for code, text in added if code == "E520"]
     (no_schema,) = [text for text in texts if "Extension 'ext-01-database' has no schema" in text]
     not_found = [text for text in texts if f"schema_not_found uri={URI}" in text]
-    assert len(not_found) == 2 and no_schema not in not_found
+    assert len(not_found) == 1 and no_schema not in not_found
     assert all(f"{SCHEMA_PLACE} in the spec folder" in text for text in not_found)
+    assert [text for text in texts if "../" in text] == []  # no path climbs out of the spec folder
 
 
 def test_a_folder_with_extension_files_and_no_manifest_is_one_e520_for_each_file(tmp_path: Path) -> None:
@@ -927,7 +940,11 @@ def test_spec_check_gives_a_finding_the_owner_of_its_files_place(tmp_path: Path)
     (host / "common" / "extensions" / "x.json").write_text(NOTE, encoding="utf-8")
     found = spec_check._check_schema_validation(CheckContext(repo_root=str(ROOT), spec_dir=str(host)))["errors"]
     owners = {error.file: error.owner for error in found if "missing_schema_uri" in error.message}
-    assert owners == {"extensions/04_notes.json": STEP_13, "common/extensions/x.json": None}
+    assert owners == {"common/extensions/x.json": None}
+    # DEVSPEC-245 fix round 2 (C3): a file of the folder that no entry declares is told that and nothing else; the finding is step 13's
+    of_the_stray = {(error.owner, error.message) for error in found if error.file == "extensions/04_notes.json"}
+    assert [owner for owner, _text in of_the_stray] == [STEP_13], of_the_stray
+    assert all("extensions/04_notes.json: no entry of 13_extension_manifest.json declares it" in text and "delete the file" in text for _owner, text in of_the_stray)
     named = [make_error("E530", "x", file=place) for place in ("extensions/04_notes.json", "common/extensions/x.json", "04_fr_list.json")]
     assert [error.owner for error in spec_check._owned_by_file(named, str(host), str(host))] == [STEP_13, None, "step:04"]
 

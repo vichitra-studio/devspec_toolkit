@@ -96,7 +96,7 @@ Authoritative values: resolve governance_label IDs from `canon/manifest.json` (k
 ## Cross-Step Synthesis Notes
 - extensions[*].justified_by: **REQUIRED** by the schema. Lists at least one node that makes the extension necessary: a component or third party of `spec/02_system_sketch.json`, a capability of `spec/01_capabilities.json`, a functional requirement of `spec/04_fr_list.json` or an NFR of `spec/07_nfrs.json`. `specdev node candidates --kind extension --field justified_by` lists the ids the field accepts.
 - extensions[*].justification: says why the nodes of `justified_by` necessitate the extension, by their name or metric, not their id. This is an authoring and review rule: the schema and E320 check only that the text is present.
-- extensions[*].governance_label_ref: **REQUIRED** by the schema. MUST be a canonical ref object (`{id, kind}`) with `kind: "governance_label"`. The `id` must resolve in `canon/manifest.json` (see Governance Label Resolution above); it is not listed in step 10. If no matching governance label exists in the canonical registry, add it to `canonical_proposals`.
+- extensions[*].governance_label_ref: **REQUIRED** by the schema. MUST be a canonical ref object (`{id, kind, version}`) with `kind: "governance_label"` and `version` the version of the entry in `canon/manifest.json` (a reference with no `version` is `W130` at every gate; the same object stands in `canonical_refs_used`). The `id` must resolve in `canon/manifest.json` (see Governance Label Resolution above); it is not listed in step 10. If no matching governance label exists in the canonical registry, add it to `canonical_proposals`.
 - extension_decision: **REQUIRED**. The cardinality constraints between `status` and `extensions` are machine-enforced by schema `vc:13-extension-manifest` allOf conditionals — consult the schema as the authoritative source.
 - **Optional per-extension fields** (omit when not applicable): `tag_ref` (kind: `"tag"` — for cross-cutting concern tags like `critical-path`), `policy_ref` (kind: `"policy"` — when the extension is governed by a specific policy), `id_pattern_ref` (kind: `"id_pattern"` — only when extension IDs follow a non-standard pattern).
 
@@ -188,10 +188,12 @@ You write the schema file as a file; no command creates it. A worked schema for 
 
 Rules of a schema file:
 - **The file**: `allOf` the step base (`vc:core:step-base`: the data file then carries `id`, `owner`, `created_at` and `canonical_refs_used`), `unevaluatedProperties: false`, and each name of the entry's `required_schema_sections` as a property. It may `$ref` the toolkit's core schemas (`vc:core:*`) and another extension schema of the same folder.
-- **A kind** is an array property that carries `x-node`: `kind` (kebab-case; a name that no kind of the toolkit and no other extension uses), `role`, `id` (the id property of the item, listed in `required` of the item) and `contract` (the properties that make up the text of the node: an edit of one of them makes every link to the node suspect; never the id property, never a link field). Do not set `step`, `files` or `top_of_graph`.
+- **A kind** is an array property that carries `x-node`: `kind` (kebab-case; a name that no kind of the toolkit and no other extension uses), `role`, `id` (the id property of the item, listed in `required` of the item) and `contract` (the properties that make up the text of the node: an edit of one of them makes every link to the node suspect; never the id property, never a link field). A link field is not listed in `contract` and counts all the same: an id added to, taken out of or changed in a link field of the item makes the links to the item suspect too. Do not set `step`, `files` or `top_of_graph`.
+- **A kind inside a kind** (a clause of a policy, an index of a table): the array property with the `x-node` of the inner kind stands among the `properties` of the item of the outer kind. Each inner item is a node of its own, held by the outer item; a kind is never nested in itself.
+- **The label** that `specdev node show` and the context packs print for an item is the first of `title`, `name`, `statement`, `text`, `description`, `summary` and `label` that the item holds: give every item one of them.
 - **The role** is `context` (what the implementer reads to build: a database, a queue, a model) or `obligation-system` (what the code must satisfy and a verifier proves: an entity, a policy, a migration). No other role is accepted.
 - **Every item** declares `lifecycle` and, so that `specdev node rename` can rename it, `aliases`. An obligation item also declares `scope` and `scope_reason`, with the `scopeReasonRule` in its `allOf`.
-- **A link** is an array property of the item whose name is a link verb (`derives_from`, `part_of`, `relies_on`, `constrains`, `verified_by` and the other verbs of `vc:core:graph#linkVerb`), whose items `$ref` `vc:core:atoms#kebabId`, and that carries `x-link`: `kinds` (the kinds it may name) and `required`. A link names nodes of Steps 00 to 12. It names a kind of this step (a kind of an extension) only when `same_step_kinds` lists that kind. A seed is named in `derives_from` when `kinds` lists `seed` and the seed manifest routes that seed to step 13.
+- **A link** is an array property of the item whose name is a link verb (`derives_from`, `part_of`, `relies_on`, `constrains`, `verified_by` and the other verbs of `vc:core:graph#linkVerb`), whose items `$ref` `vc:core:atoms#kebabId`, and that carries `x-link`: `kinds` (the kinds it may name) and `required` (the full list of keys: `docs/developers/schema-annotations.md`, "An extension schema"). A link names nodes of Steps 00 to 12, by the name of their kind: `need`, `stakeholder`, `segment`, `metric`, `scope-item`, `constraint`, `assumption`, `risk`, `capability`, `component`, `connection`, `third-party`, `environment`, `term`, `fr`, `criterion`, `api`, `api-error`, `invariant`, `nfr`, `fixture`, `edge-case`, `design-milestone`, `rule`, `threat`, `gate`, `job`, `secret` (`specdev node show <id>` prints the kind of a node after its id). It names a kind of this step (a kind of this or of another extension) only when `same_step_kinds` lists that kind too. A seed is named in `derives_from` when `kinds` lists `seed` and the seed manifest routes that seed to step 13: `specdev json patch spec/common/seed_manifest.json '.step_requirements."13"' '["<seed-id>"]'` (`E749` at the step gate until then; `step create` does not check the route).
 - **An obligation kind** declares `verified_by` to `fixture` and `job`: each of its items names there what proves it. A task criterion of Step 14 refines the item and lists one of those verifiers.
 - **Open items**: a data file holds an `ambiguities` list only when its schema declares the property, as the last line of `properties` above does.
 
@@ -231,7 +233,7 @@ The data file for the schema above. Every id in a link field is the id of an exi
 Run from the host root. A draft is a whole file written outside `spec/`. The commands are written here without their root flags: a `specdev json` command that is given a file path takes `--repo-root ./devspec_toolkit`; every other command below takes `--repo-root ./devspec_toolkit --spec-root ./spec --git-root .`.
 
 1. The manifest with all its entries: `specdev step create 13 --from <manifest-draft>`.
-2. For each entry, write `spec/extensions/ext_NN_<topic>.schema.json`.
+2. For each entry, write `spec/extensions/ext_NN_<topic>.schema.json` as a file (no command creates the folder `spec/extensions/` or a schema file).
 3. For each entry, the data file: `specdev step create 13 <extension-id> --from <data-draft>`. It checks the draft against the schema file, resolves every link and writes the lock entry of each. It is refused (`E767`, nothing written) until the entry and the schema file exist.
 4. `specdev spec-check spec --step 13`, until it prints `RESULT: CLEAR`.
 
@@ -241,6 +243,7 @@ Later edits:
 - **A new item**: no id form adds one. Insert it by path, `specdev json insert spec/extensions/ext_NN_<topic>.json .<section> '<item>'`, then accept its links with `specdev attest <new-id> --yes` (`E761` until then).
 - **An entry is not renamed by id**: its id names both files and the `$id` of the schema. `specdev node rename` refuses (`E770`) and says how to rename it by hand.
 - **The schema file** is edited as a file. Run `specdev spec-check spec --step 13` after each edit.
+- **Removing an extension**, in this order, so that the graph can be read after every step: (1) what uses its nodes goes first: delete or re-point each task criterion that refines one of its obligations (`specdev json delete --id <criterion-id>`), and in every other extension that links to one of its kinds take the link property out of that schema file (out of `properties` of the item and out of its `required`), then the field out of each item (`specdev json delete spec/extensions/ext_MM_<topic>.json '<path of the field>'`, for example `'.delivery_rules[0].relies_on'`); (2) the entry: `specdev json delete --id <extension-id>`; (3) its two files: `git rm spec/extensions/ext_NN_<topic>.schema.json spec/extensions/ext_NN_<topic>.json` (the step gate reports them as files no entry declares until they are gone); (4) its label out of `canonical_refs_used` of the manifest when no other entry uses it: `specdev json delete spec/13_extension_manifest.json '.canonical_refs_used[<index>]'` (`E210` at the merge gate otherwise); (5) `specdev attest --prune` (the lock entries of the links that are gone), then `specdev stale` and `specdev attest <node-id> --yes` for each holder it lists; (6) the step gates of 13 and 14. When the files are removed before the other schemas stop naming their kinds, no graph command runs (`E520`) until those schemas are corrected. `specdev node show <id>` lists under `links in` what still uses a node.
 
 ### What The Step Gate Refuses
 `specdev spec-check spec --step 13` reports each of these, and each message names the file and the way out:
@@ -279,7 +282,8 @@ A question this step cannot answer is an open item: `description`, `about` (the 
       "schema_design_guidelines": "Reuse vc:core:atoms#kebabId for database and entity IDs. Each entity names the fixture or CI job that verifies it. The validation_rules section holds at least one check constraint.",
       "governance_label_ref": {
         "id": "cn:core:governance_label:mandatory",
-        "kind": "governance_label"
+        "kind": "governance_label",
+        "version": "1.0.0"
       },
       "justified_by": ["api-server", "fr-user-login"]
     }
@@ -287,7 +291,8 @@ A question this step cannot answer is an open item: `description`, `about` (the 
   "canonical_refs_used": [
     {
       "id": "cn:core:governance_label:mandatory",
-      "kind": "governance_label"
+      "kind": "governance_label",
+      "version": "1.0.0"
     }
   ]
 }

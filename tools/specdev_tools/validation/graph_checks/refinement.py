@@ -10,7 +10,7 @@ Criteria of closed milestones are history and are skipped.
 from __future__ import annotations
 
 from specdev_tools.core.errors import SpecError, link_target
-from specdev_tools.graph.host_kinds import NAMED_IN_LINK, verifier_naming
+from specdev_tools.graph.host_kinds import NAMED_IN_LINK, declaring_schema, verifier_naming
 from specdev_tools.graph.model import Graph, Node
 from specdev_tools.trace.history import contained
 
@@ -103,7 +103,7 @@ def _message(graph: Graph, criterion: Node, obligation: Node) -> str:
         )
     return (
         f"{start}no verifier can prove a {obligation.kind}: the kind declares no verified_by link; declare a verified_by link to a fixture or a job "
-        f"on the kind {obligation.kind} in the schema of its extension, then name a verifier of {criterion.id} in verified_by of {obligation.id}"
+        f"on the kind {obligation.kind} in {declaring_schema(obligation)}, then name a verifier of {criterion.id} in verified_by of {obligation.id}"
     )
 
 

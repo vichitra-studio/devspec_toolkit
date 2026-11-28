@@ -211,6 +211,17 @@ def test_environment_is_built_only_after_its_jobs_evidence_is_valid(tmp_path: Pa
     assert (_state(host, ENVIRONMENT), _state(host, GATE)) == (BUILT, BUILT)
 
 
+def test_built_says_which_of_the_facts_leaves_a_gate_with_no_binding(tmp_path: Path) -> None:
+    """DEVSPEC-245 fix round 2 (C1): the job has no binding (the words of before), or it has one and none proves the gate (the binding is named)."""
+    bare = host_with(tmp_path, name="bare")
+    assert (_state(bare, GATE), _built(bare)[GATE].reason) == (NOT_BUILT, f"its verifier {JOB} has no binding")
+    host = ci_host(tmp_path, binding_id=CI_BINDING, verifier=JOB, proves=(ENVIRONMENT,))
+    assert _state(host, ENVIRONMENT) is BUILT
+    result = _built(host)[GATE]
+    assert result.state is NOT_BUILT and "has no binding" not in result.reason, result.reason
+    assert CI_BINDING in result.reason and f"no binding of {JOB} proves {GATE}" in result.reason, result.reason
+
+
 def test_invalid_evidence_flips_the_environment_back(tmp_path: Path) -> None:
     host = _ci_host(tmp_path)
     assert _state(host, ENVIRONMENT) is BUILT

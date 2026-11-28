@@ -61,13 +61,16 @@ that are refused) is in [schema-annotations.md](schema-annotations.md), "An exte
 | It declares | With | Rule |
 |---|---|---|
 | A kind | `x-node` on an array property: `kind`, `role`, `id`, `contract` | The role is `context` or `obligation-system`. The kind name is used by no toolkit kind and no other extension |
-| A link | `x-link` on an array property of the item, named with a link verb: `kinds`, `required`, `built`, `same_step_kinds` | It names nodes of earlier steps; a kind of step 13 only when `same_step_kinds` lists it |
+| A link | `x-link` on an array property of the item, named with a link verb: `kinds`, `required`, `built`, `same_step_kinds`, `additional_kinds` | It names nodes of earlier steps by the name of their kind (`fr`, `criterion`, `api`, `component`, `third-party`, `fixture`, `job`, ...: `specdev node show <id>` prints the kind of a node); a kind of step 13 only when `same_step_kinds` lists it too |
 | The proof of an obligation | A `verified_by` link to `fixture` and `job` on the obligation kind | Each item names there what proves it |
-| A seed as a source | `seed` in the `kinds` of a `derives_from` | The seed manifest routes the seed to step 13 (`step_requirements["13"]`); E749 otherwise |
+| A seed as a source | `seed` in the `kinds` of a `derives_from` | The seed manifest routes the seed to step 13: `specdev json patch spec/common/seed_manifest.json '.step_requirements."13"' '["<seed-id>"]'`; E749 at the step gate otherwise |
 | Open items | `"ambiguities": {"$ref": "vc:core:collections#ambiguityList"}` at the top | Without the property the data file may hold no such list |
 | Shared shapes | `$ref` to `vc:core:*` and to another extension schema of the folder (`vc:ext-NN-<topic>#/...`) | A kind of a toolkit step schema may not be reached by `$ref` |
 
-A kind may be nested in another kind (an index in a table). Each item declares `lifecycle`; an obligation item also
+A kind may be nested in another kind (an index in a table): the array property with the `x-node` of the inner kind
+stands among the `properties` of the item of the outer kind, and each inner item is a node held by the outer item.
+The label that `specdev node show` and the packs print for an item is the first of `title`, `name`, `statement`,
+`text`, `description`, `summary` and `label` that it holds. Each item declares `lifecycle`; an obligation item also
 `scope`, `scope_reason` and the reason rule; an item that `specdev node rename` is to rename declares `aliases` (an
 array of `vc:core:atoms#kebabId`).
 
@@ -76,12 +79,12 @@ array of `vc:core:atoms#kebabId`).
 | Stage | Command | What happens |
 |---|---|---|
 | Declare | `specdev step create 13 --from <manifest-draft>` | Writes the manifest with its entries and the lock entry of each `justified_by` |
-| Write the schema | none: a file | The step gate reports an entry with no schema file |
+| Write the schema | none: a file (no command creates `spec/extensions/` or a schema file) | The step gate reports an entry with no schema file |
 | Write the data | `specdev step create 13 <extension-id> --from <data-draft>` | Checks the draft against the schema file, resolves every link, writes the data file and the lock entries |
 | Gate the step | `specdev spec-check spec --step 13` | `RESULT: CLEAR` when the files, the schema and the links hold |
-| Schedule (step 14) | `specdev json insert --id <task-id> .acceptance_criteria '<criterion>'` | A criterion `refines` the obligation and lists one of the obligation's verifiers. E740 for an obligation nothing refines, E745 for a verifier the obligation does not name |
-| Plan, build, review | `specdev trace --recipe 16a <task-id>`, `--recipe 16b <plan-item-id>`, `--recipe 16c <milestone-id>` | The obligation is under `obligations` (a nested one with its parent in brackets); the section `extension context` lists the context nodes it links to |
-| Prove | `specdev verify bind <verifier-id> --command "<command>" --guard "<regex>" --proves <node-id>`, `specdev verify run --milestone <milestone-id>` | The binding may name the obligation. The run of a milestone runs the verifiers its criteria name |
+| Schedule (step 14) | `specdev json insert --id <task-id> .acceptance_criteria '<criterion>'` | A criterion `refines` the obligation and lists one of the obligation's verifiers. E740 for an obligation nothing uses (see below), E744 for a task that falls under an item with a `constrains` link and does not refine it, E745 for a verifier the obligation does not name |
+| Plan, build, review | `specdev trace --recipe 16a <task-id>`, `--recipe 16b <plan-item-id>`, `--recipe 16c <milestone-id>` | The obligation is under `obligations` (a nested one with the items that hold it in brackets, nearest first); the section `extension context` lists the context nodes it links to and each obligation of an extension it links to that is not under `obligations` (one hop: not what those link to in turn) |
+| Prove | `specdev verify bind <verifier-id> --command "<command>" --guard "<regex>" --proves <node-id>`, `specdev verify run --milestone <milestone-id>` | The binding names the obligation. A fixture that is bound for other nodes already gets a second binding with `--proves <obligation-id>`: the finding of the close gate gives the command. An obligation of an extension is proven at stage `dev`. The run of a milestone runs the verifiers its criteria name |
 | Release | `specdev release prep` | Runs every binding still without evidence, so also a verifier that only the obligation names. The release gate asks that the obligation is built (a closed criterion refines it: E914 otherwise) and proven (E348 otherwise) |
 
 Later changes:
@@ -96,10 +99,24 @@ Later changes:
 | A new item nested in an item | `specdev json insert --id <parent-id> .<list-field> '<item>'` |
 | Rename an item | `specdev node rename <old-id> <new-id>` (the item's schema declares `aliases`) |
 | Rename an entry | Not by id: E770 says how to do it by hand |
+| Remove an extension | In this order: the criteria that refine its obligations and the links of other extensions to its kinds (the link property out of `properties` and `required` in that schema file, then the field out of each item by path); `specdev json delete --id <extension-id>`; `git rm` of its two files; its label out of `canonical_refs_used` of the manifest (`specdev json delete spec/13_extension_manifest.json '.canonical_refs_used[<index>]'`); `specdev attest --prune`, then `specdev stale` and `specdev attest <node-id> --yes` for each holder it lists |
 | The schema file | Edit the file, then `specdev spec-check spec --step 13` |
 
-An edit of a contract field of an item makes the links that point at it suspect (E763): `specdev stale` lists them,
-`specdev attest <node-id> --yes` accepts each after it is read. `specdev node show <id>`, `trace`, `stale`, `attest`
+An edit of a contract field of an item makes the links that point at it suspect (E763), and so does an id added to,
+taken out of or changed in one of the item's own link fields (a new verifier in `verified_by` too): `specdev stale`
+lists them, `specdev attest <node-id> --yes` accepts each after it is read. On a milestone in progress the recorded
+actions of the plan items that realise the item become stale with it (E812 at the close gate: record the action
+again).
+
+When an obligation is used and when it is built are two questions. It is **used** (no E740) when a criterion refines
+it, when another item links to it (`verified_by` and `justified_by` are not uses), or when an item nested in it is
+used. It is **built** (no E914 at the release gate) when a criterion of a closed milestone refines it, or when every
+obligation nested in it that is in scope is built. So an obligation that holds nested obligations needs no criterion
+of its own, and one that only another item links to passes the step gates and still needs a criterion before the
+release.
+
+While a schema file is refused, or is removed while another schema still names one of its kinds, no graph command
+runs (`stale`, `node`, `status` answer with the E520 of the cause): correct the file the finding names. `specdev node show <id>`, `trace`, `stale`, `attest`
 and `status` treat a node of an extension like any other node.
 
 ## Open items
@@ -125,24 +142,27 @@ A command reads the spec folder it is told: `--spec-root`, else the folder it is
 ## Findings
 
 Every text below is copied from a run on a copy of the example. Step 13 owns them unless the row says otherwise.
+One mistake is one finding: a refused schema file brings no second line about its data file and none about another
+schema, and the graph commands answer with that same finding.
 
 | Finding | Meaning | What to do |
 |---|---|---|
 | E520 `Extension 'ext-01-database' has no schema: expected extensions/ext_01_database.schema.json (a JSON Schema whose "$id" is "vc:ext-01-database")` | An entry without its schema file | Write the schema file |
 | E520 `Extension 'ext-01-database' has no file: expected extensions/ext_01_database.json (its "$schema" is "vc:ext-01-database")` | An entry without its data file | `specdev step create 13 ext-01-database --from <draft>` |
-| E520 `extensions/ext_03_queue.json: no entry of 13_extension_manifest.json declares it` | A JSON file of the folder that belongs to no entry; a name of another form adds `(an extension's files are named ext_NN_<topic>.schema.json and ext_NN_<topic>.json)` | Declare the entry, or move the file out of the folder |
+| E520 `extensions/ext_03_queue.json: no entry of 13_extension_manifest.json declares it; declare the extension 'ext-03-queue' in 13_extension_manifest.json (an entry with that extension_id), or delete the file` | A JSON file of the folder that belongs to no entry. A name of another form reads `extensions/notes.json: no entry of 13_extension_manifest.json declares it; an extension's files are named ext_NN_<topic>.schema.json and ext_NN_<topic>.json: give it the name of a file of an extension and declare that extension, or delete the file`. It is the one finding about the file: its `$schema` and its shape are not judged | Declare the entry, or delete the file |
 | E520 `extensions/ext_01_database.json: the spec has no 13_extension_manifest.json to declare it` | Files of an extension and no manifest | Create the manifest |
-| E520 `Extension schema extensions/ext_01_database.schema.json is not a valid JSON Schema: 'arrray' is not valid under any of the given schemas (at /properties/tables/type)` | The schema file is no JSON Schema | Correct the place the message names |
-| E520 `Extension schema extensions/ext_01_database.schema.json has the "$id" "vc:ext-01-db"; its file name gives "$id": "vc:ext-01-database"` | A wrong `$id`; the `$id` of a toolkit schema reads `has the "$id" of a toolkit schema ("vc:core:atoms")` | Set the `$id` the message gives |
-| E520 `Extension schema extensions/ext_02_cache.schema.json names the dialect "$schema": "..."; an extension schema is read as JSON Schema draft 2020-12: leave "$schema" out or set it to "https://json-schema.org/draft/2020-12/schema"` | Another draft | As the message says |
+| E520 `Extension schema extensions/ext_01_database.schema.json is not a valid JSON Schema: 'arrray' is not valid under any of the given schemas (at /properties/tables/type). Until it is corrected, its data file extensions/ext_01_database.json is not checked and the graph of this spec is not built` | The schema file is no JSON Schema | Correct the place the message names |
+| E520 `Extension schema extensions/ext_01_database.schema.json has the "$id" "vc:ext-01-db"; its file name gives "$id": "vc:ext-01-database". Until it is corrected, its data file extensions/ext_01_database.json is not checked and the graph of this spec is not built` | A wrong `$id`; the `$id` of a toolkit schema reads `has the "$id" of a toolkit schema ("vc:core:atoms")` | Set the `$id` the message gives |
+| E520 `Extension schema extensions/ext_02_cache.schema.json names the dialect "$schema": "..."; an extension schema is read as JSON Schema draft 2020-12: leave "$schema" out or set it to "https://json-schema.org/draft/2020-12/schema". Until it is corrected, ...` | Another draft | As the message says |
 | E520 `schema_uri_mismatch the data file extensions/ext_01_database.json has the "$schema" "vc:ext-09-nowhere"; its file name gives "$schema": "vc:ext-01-database" (it is judged by extensions/ext_01_database.schema.json and by no other schema)` | The data file names another schema | Set the `$schema` the message gives |
-| E520 `schema_not_found uri=vc:ext-01-database detail=Schema not found for vc:ext-01-database: it names an extension schema, which is read from extensions/ext_01_database.schema.json in the spec folder (a JSON Schema whose "$id" is "vc:ext-01-database"). Write that file, or correct it if `specdev spec-check` reports it.` | The data file has no usable schema: the file is missing or one of the rows above refuses it | Clear the finding of the schema file first |
+| E520 `schema_not_found uri=vc:ext-01-database detail=Schema not found for vc:ext-01-database: it names an extension schema, which is read from extensions/ext_01_database.schema.json in the spec folder (a JSON Schema whose "$id" is "vc:ext-01-database"). Write that file, or correct it if `specdev spec-check` reports it.` | The schema file of the data file is missing; it comes beside the finding of the entry with no schema file. A schema file that is refused brings no such line | Write the schema file |
 | E520 `extensions/ext_01_database.json:tables/0/columns: 'x' is not of type 'array'` | The data does not validate | Correct the item, by node id |
 | E320 `Extension 'ext-01-database' required_schema_sections[3] 'migrations' is not a property of its schema extensions/ext_01_database.schema.json` | The entry promises a section the schema does not declare | Declare the property, or correct the entry |
-| E520 `the extension schemas of the spec folder (extensions/*.schema.json) declare node kinds or links the graph cannot use; no kind of an extension is loaded and the graph of this spec is not built until each line is corrected in the schema it names: ...` | One finding for all schemas; each line names a schema file and a place. The lines are listed in [schema-annotations.md](schema-annotations.md), "An extension schema" | Correct every line. Until then no node of any extension is in the graph |
-| E740 `table tbl-reset-token is not used by any node; a node of this kind is used by task-criterion refines (step 14): link it, or set scope later or out with a scope_reason` (owner: step 14) | An obligation no criterion refines | Add the criterion at step 14, or park the item with `scope` and `scope_reason` |
+| E520 `the extension schemas of the spec folder (extensions/*.schema.json) declare node kinds or links the graph cannot use; no kind of an extension is loaded and the graph of this spec is not built until each line is corrected in the schema it names: ...` | One finding for all schemas; each line names a schema file and a place. The lines are listed in [schema-annotations.md](schema-annotations.md), "An extension schema". While a schema file of the folder is refused this finding waits: a link to a kind of the refused file is not called undeclared | Correct every line. Until then no node of any extension is in the graph |
+| E740 `table tbl-reset-token is not used by any node; a node of this kind is used by task-criterion refines (step 14): link it, or set scope later or out with a scope_reason` (owner: step 14) | An obligation nothing uses: no criterion refines it, no other item links to it and no item nested in it is used | Add the criterion at step 14, or park the item with `scope` and `scope_reason` |
 | E745 `task criterion tc-reset-token-table refines tbl-reset-token but none of its verifiers (fix-password-reset-expired-token) is named in verified_by of tbl-reset-token; list in verified_by of tc-reset-token-table a verifier that tbl-reset-token names (fix-password-reset-reused-token), or add a verifier of tc-reset-token-table to verified_by of tbl-reset-token` (owner: step 14) | The criterion and the obligation name different verifiers | One of the two ways the message gives. For a kind with no `verified_by` the message says to declare the link in the schema first |
-| E348 `table tbl-reset-token has no verifier to prove it: name a fixture or a job in verified_by of tbl-reset-token` (release gate) | The obligation names no verifier; for a kind with no such link: `the kind table declares no verified_by link; declare one to a fixture or a job in the schema of its extension, then name the verifier in verified_by of tbl-reset-token` | Name the verifier, after declaring the link when the kind has none |
+| E348 `table tbl-reset-token has no verifier to prove it: name a fixture or a job in verified_by of tbl-reset-token` (release gate) | The obligation names no verifier; for a kind with no such link: `the kind table declares no verified_by link; declare one to a fixture or a job in extensions/ext_01_database.schema.json, then name the verifier in verified_by of tbl-reset-token` | Name the verifier, after declaring the link when the kind has none |
+| E811 `task-criterion tc-expired-token-clause: its verifier fix-password-reset-expired-token has the binding ver-alpha, but no binding of fix-password-reset-expired-token proves cl-token-expires-after-lifetime; add one that does with `specdev verify bind fix-password-reset-expired-token --proves cl-token-expires-after-lifetime --command "<command>" --guard "<regex>"`` (close gate; E348 at the release gate; from the example `tests/fixtures/extension_life`) | The verifier is bound for other nodes and no binding of it names the obligation the criterion refines. A binding below the stage the node needs reads `has the binding <id> at stage <stage>, and <node> needs stage <stage>` | Run the command the finding gives, with the command and the guard of the test |
 | E210 `CROSS_ARTIFACT_DRIFT canonical_refs_used_missing ../spec/extensions/ext_01_database.json ids=['cn:project:term:reset-token']` (owner: `merge-check`) | An item of the data file uses a canonical reference that the file's `canonical_refs_used` does not list | List the reference in `canonical_refs_used` of the data file, as in a step file |
 | E749 `tbl-reset-token derives from seed seed-accounts, which the seed manifest does not route to step 13; add seed-accounts to step_requirements["13"], or remove the link and run specdev attest --prune` | A seed that is not routed to step 13 | Route it, or remove the link |
 | E767 from `step create 13 <extension-id>` | The draft is not written: the entry, the schema file or the manifest is missing, the data file exists, the draft names another `$schema`, does not validate or holds a link that does not resolve | The message names the command to run first; see [error-codes.md](error-codes.md), E767 |

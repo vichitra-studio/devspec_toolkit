@@ -89,7 +89,7 @@ def test_a_spec_folder_with_no_extensions_folder_gets_the_toolkits_registry_obje
     assert load_kind_registry(str(ROOT), str(ROOT / "no-such-spec-folder")) is toolkit
 
 
-@pytest.mark.parametrize("content", ["an empty folder", "a readme only", "a data file with no schema", "a schema that is refused", "a schema that declares no kind"])
+@pytest.mark.parametrize("content", ["an empty folder", "a readme only", "a data file with no schema", "a schema that declares no kind"])
 def test_an_extensions_folder_that_declares_no_kind_gets_the_toolkits_registry_object_itself(tmp_path: Path, content: str) -> None:
     spec = tmp_path / "spec"
     shutil.copytree(EXAMPLE_SPEC, spec)
@@ -99,12 +99,25 @@ def test_an_extensions_folder_that_declares_no_kind_gets_the_toolkits_registry_o
         (folder / "README.md").write_text("notes\n", encoding="utf-8")
     elif content == "a data file with no schema":
         write_json(spec, "extensions/ext_01_database.json", {"$schema": "vc:ext-01-database"})
-    elif content == "a schema that is refused":  # its $id is not the one its file name gives, so it is not loaded as a schema at all
-        schema = json.loads((ROOT / "tests" / "fixtures" / "extension_example" / "spec" / SCHEMA_PLACE).read_text(encoding="utf-8"))
-        write_json(spec, SCHEMA_PLACE, {**schema, "$id": "vc:ext-01-db"})
     elif content == "a schema that declares no kind":
         write_json(spec, SCHEMA_PLACE, {"$schema": DRAFT_2020_12, "$id": "vc:ext-01-database", "type": "object"})
     assert load_kind_registry(str(ROOT), str(spec)) is toolkit_kinds.load_kind_registry(str(ROOT))
+
+
+def test_a_schema_file_that_is_refused_leaves_the_kinds_unread_and_the_graph_unbuilt(tmp_path: Path) -> None:
+    """DEVSPEC-245 fix round 2 (C2): the graph stays unbuilt while a schema file is refused; the refusal is the finding of that file."""
+    spec = tmp_path / "spec"
+    shutil.copytree(EXAMPLE_SPEC, spec)
+    (spec / "extensions").mkdir()
+    schema = json.loads((ROOT / "tests" / "fixtures" / "extension_example" / "spec" / SCHEMA_PLACE).read_text(encoding="utf-8"))
+    write_json(spec, SCHEMA_PLACE, {**schema, "$id": "vc:ext-01-db"})  # its $id is not the one its file name gives
+    for read in (lambda: load_kind_registry(str(ROOT), str(spec)), lambda: host_entries(str(ROOT), str(spec)), lambda: build_graph(str(spec), str(ROOT))):
+        with pytest.raises(KindRegistryError) as refused:
+            read()
+        finding = refused.value.error
+        assert (finding.code, finding.file, finding.owner) == ("E520", SCHEMA_PLACE, "step:13")
+        assert f'Extension schema {SCHEMA_PLACE} has the "$id" "vc:ext-01-db"' in finding.message
+        assert "is not checked and the graph of this spec is not built" in finding.message
 
 
 def test_the_toolkits_registry_holds_no_host_kind_after_an_extension_spec_was_read(host: Path) -> None:

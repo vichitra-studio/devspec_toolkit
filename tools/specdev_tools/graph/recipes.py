@@ -23,10 +23,11 @@ A finding about the table or the command is raised as ``RecipeError`` carrying i
 
 The kinds of a host's extensions are in no section of the table.  Its ``host_kinds`` entry says where they go
 (``with_host_kinds``, applied by ``build_pack``): in the packs of its ``roles`` the obligation kinds join the section it
-names, and the context kinds a link of an obligation kind may name make one more section right after it.  Items
-nested in items follow the table's own pattern (a refined criterion comes with its FR): a refined obligation that is
-nested comes with the node that holds it, and the context section also holds the context children of an obligation of
-the pack, at any depth.  A host with no extension kind gets the table as it is.
+names, and the kinds of the host a link of an obligation kind may name make one more section right after it: it holds
+the nodes an obligation of the pack links to, one hop away, that the first section does not hold.  Items nested in
+items follow the table's own pattern (a refined criterion comes with its FR): a refined obligation that is nested
+comes with every node that holds it, nearest first, and the context section also holds the context children of an
+obligation of the pack, at any depth.  A host with no extension kind gets the table as it is.
 """
 from __future__ import annotations
 
@@ -107,7 +108,12 @@ class Pointer:
 
 @dataclass(frozen=True)
 class Section:
-    """One section of a pack for the roles in ``roles``; see the module docstring for how it is evaluated."""
+    """One section of a pack for the roles in ``roles``; see the module docstring for how it is evaluated.
+
+    No section of the table sets ``once`` or ``optional``; they are for the section of a host's kinds.  A node of the
+    start set whose kind is in ``once`` is not emitted (the section it comes from holds it already), and an
+    ``optional`` section that emits no node is left out of the pack.
+    """
 
     name: str
     roles: frozenset[str]
@@ -118,6 +124,8 @@ class Section:
     whole_kinds: frozenset[str] = frozenset()
     matched: tuple[MatchRule, ...] = ()
     pointer: Pointer | None = None
+    once: frozenset[str] = frozenset()
+    optional: bool = False
 
     @property
     def is_universal(self) -> bool:
@@ -150,7 +158,7 @@ class Exemption:
 
 @dataclass(frozen=True)
 class HostKindPlaces:
-    """Where the kinds of a host's extensions go in the packs of ``roles``: the obligation kinds in the section ``obligations``, the context kinds they link to in a section ``context`` of their own."""
+    """Where the kinds of a host's extensions go in the packs of ``roles``: the obligation kinds in the section ``obligations``, the kinds of the host they link to in a section ``context`` of their own."""
 
     roles: frozenset[str]
     obligations: str
@@ -380,18 +388,24 @@ def _named_by(graph: Graph, verb: str, kinds: frozenset[str]) -> frozenset[str]:
 def _with_obligations(section: Section, roles: frozenset[str], graph: Graph, kinds: frozenset[str], holders: frozenset[str]) -> Section:
     """*section* for *roles* with the host obligation *kinds*: it emits them, and each ``out`` hop that names kinds admits those its verb may name.
 
-    *holders* are the host kinds whose items hold an obligation kind: each ``parent`` hop that names kinds admits them
-    and the section emits them, so a refined obligation that is nested comes with the node that holds it.
+    *holders* are the host kinds whose items hold an obligation kind, at any depth: each ``parent`` hop that names kinds
+    admits them and is applied again to what it reached, and the section emits them, so a refined obligation that is
+    nested comes with every node that holds it.
     """
 
     def widened(hop: Hop) -> Hop:
         if hop.direction == OUT and hop.kinds:
             return replace(hop, kinds=hop.kinds | _named_by(graph, hop.verb, kinds))
         if hop.direction == PARENT and hop.kinds and holders:
-            return replace(hop, kinds=hop.kinds | holders)
+            return replace(hop, kinds=hop.kinds | holders, repeat=True)
         return hop
 
     return replace(section, roles=roles, hops=tuple(widened(hop) for hop in section.hops), kinds=section.kinds | kinds | holders)
+
+
+def _holds(decl: KindDecl, kinds: frozenset[str]) -> bool:
+    """Whether an item of *decl* holds an item of one of *kinds*, at any depth."""
+    return any(child.kind in kinds or _holds(child, kinds) for child in decl.nested)
 
 
 def _context_below(decl: KindDecl) -> Iterator[str]:
@@ -403,27 +417,32 @@ def _context_below(decl: KindDecl) -> Iterator[str]:
 
 
 def _context_section(places: HostKindPlaces, roles: frozenset[str], obligations: Section, named: Sequence[tuple[str, str]], below: frozenset[str], kinds: frozenset[str]) -> Section:
-    """The section of a host's context kinds, for the obligation *kinds*: their context children *below* them, and what their links name (*named*: verb and kind).
+    """The section of a host's context, for the obligation *kinds*: their context children *below* them, and what their links name (*named*: verb and kind of the host).
 
     The ``children`` hop goes down from an obligation and from a child it reached; the ``out`` hop starts from the
-    nodes of the obligations section only, so what a child links to is not in the pack.
+    nodes of the obligations section only and is applied once, so what a child links to is not in the pack, and
+    neither is what a node of this section links to in turn.  A link may name an obligation kind: such a node is
+    listed here unless the obligations section holds it already (``once``).  The section has always been there when
+    a context kind is named or below; when the links name obligation kinds only, it is there when it has a node.
     """
+    linked = frozenset(kind for _verb, kind in named)
     hops: list[Hop] = []
     if below:
         hops.append(Hop("", CHILDREN, below, repeat=True, sources=kinds | below))
     if named:
         verbs = sorted({verb for verb, _kind in named})
-        hops.append(Hop(verbs[0], OUT, frozenset(kind for _verb, kind in named), also=frozenset(verbs[1:]), sources=obligations.kinds if below else frozenset()))
-    return Section(places.context, roles, start_set=(places.obligations,), hops=tuple(hops), kinds=below | frozenset(kind for _verb, kind in named))
+        hops.append(Hop(verbs[0], OUT, linked, also=frozenset(verbs[1:]), sources=obligations.kinds if below else frozenset()))
+    return Section(places.context, roles, start_set=(places.obligations,), hops=tuple(hops), kinds=below | linked, once=linked & kinds, optional=not below and linked <= kinds)
 
 
 def with_host_kinds(table: RecipeTable, graph: Graph) -> RecipeTable:
     """*table* with the kinds of the extensions of *graph*'s host placed as its ``host_kinds`` entry says.
 
-    In the packs of the entry's roles the obligation kinds join the section the entry names, and the context kinds that
-    a link of an obligation kind may name make one more section right after it: it holds the nodes of those kinds that
-    an obligation of the pack links to (not what those link to in turn), and a host with no such kind does not get it.
-    For items nested in items: an obligation that is refined comes with the node that holds it (the ``parent`` hop of
+    In the packs of the entry's roles the obligation kinds join the section the entry names, and the kinds of the host
+    that a link of an obligation kind may name make one more section right after it: it holds the nodes of those kinds
+    that an obligation of the pack links to (not what those link to in turn; an obligation the first section holds is
+    not listed again), and a host with no such kind does not get it.
+    For items nested in items: an obligation that is refined comes with every node that holds it (the ``parent`` hop of
     the obligations section, as a criterion comes with its FR), and the context section also holds the context
     children of an obligation of the pack, at any depth; an obligation child enters a pack when it is refined.
     The sections of the other roles are left as they are.  Returns *table* itself when the host has no kind of its own
@@ -435,9 +454,9 @@ def with_host_kinds(table: RecipeTable, graph: Graph) -> RecipeTable:
         return table
     obligations = [decl for decl in host if decl.role in OBLIGATION_ROLES]
     kinds = frozenset(decl.kind for decl in obligations)
-    others = {decl.kind for decl in host} - kinds
-    named = [(link.field, kind) for decl in obligations for link in decl.links for kind in link.kinds if kind in others]
-    holders = frozenset(decl.kind for decl in host if any(child.kind in kinds for child in decl.nested))
+    hosted = {decl.kind for decl in host}
+    named = [(link.field, kind) for decl in obligations for link in decl.links for kind in link.kinds if kind in hosted]
+    holders = frozenset(decl.kind for decl in host if _holds(decl, kinds))
     below = frozenset(kind for decl in obligations for kind in _context_below(decl))
     sections: list[Section] = []
     for section in table.sections:
@@ -567,7 +586,10 @@ def _start_nodes(names: Iterable[str], start: Node, found: Mapping[str, Sequence
 def _traverse(graph: Graph, section: Section, start: Node, found: Mapping[str, Sequence[Reached]]) -> list[Reached]:
     """The nodes *section* emits for the pack of *start*, ordered by step then id."""
     origin = _start_nodes(section.start_set, start, found)
-    hits = {key: hit for key, hit in _reach(graph, list(origin.values()), section.hops).items() if hit.node.kind in section.kinds}
+    hits = {
+        key: hit for key, hit in _reach(graph, list(origin.values()), section.hops).items()
+        if hit.node.kind in section.kinds and not (key in origin and hit.node.kind in section.once)
+    }
     if section.include_start_set:
         for key, node in origin.items():
             if node.kind in section.kinds:
@@ -586,7 +608,9 @@ class PackEntry:
     ``content`` is the node's own item, present only when the pack was expanded.  ``container`` is true for a node
     reached by a ``parent`` hop: it holds a member of its section instead of being one.  ``source_id`` is the id of the
     node a hop reached this one from (empty for the start set and for a whole kind); with ``container`` it names the
-    member the container holds.  ``via`` is only the label printed for a reader.
+    member the container holds.  ``via`` is only the label printed for a reader.  ``holder`` is the id of the node
+    that holds this one (its parent in the graph) when that node is in the same section and this one is a node of a
+    host's extension, an obligation or a container; empty for every node of the toolkit's kinds.
     """
 
     id: str
@@ -600,6 +624,7 @@ class PackEntry:
     content: Mapping[str, Any] | None = None
     container: bool = False
     source_id: str = ""
+    holder: str = ""
 
 
 @dataclass(frozen=True)
@@ -660,7 +685,7 @@ def _item(graph: Graph, node: Node) -> Mapping[str, Any]:
     return item_of(graph, node) or {}
 
 
-def _entry(graph: Graph, table: RecipeTable, node: Node, via: str, container: bool = False, source_id: str = "") -> PackEntry:
+def _entry(graph: Graph, table: RecipeTable, node: Node, via: str, container: bool = False, source_id: str = "", holder: str = "") -> PackEntry:
     suffix_field = table.suffix_fields.get(node.kind, "")
     suffix = as_str(_item(graph, node).get(suffix_field)) if suffix_field else ""
     label = f"{node.label} {suffix}".strip() if suffix else node.label
@@ -676,7 +701,20 @@ def _entry(graph: Graph, table: RecipeTable, node: Node, via: str, container: bo
         content=None,
         container=container,
         source_id=source_id,
+        holder=holder,
     )
+
+
+def _held_entries(graph: Graph, table: RecipeTable, hits: Sequence[Reached]) -> list[PackEntry]:
+    """The rows of a traversed section; a nested node of a host's extension (an obligation, or a container) names the node that holds it when the section has that node too."""
+    ids = {hit.node.id for hit in hits}
+
+    def holder(hit: Reached) -> str:
+        decl = graph.decls.get(hit.node.kind)
+        nested = decl is not None and decl.host and (decl.role in OBLIGATION_ROLES or hit.container)
+        return hit.node.parent if nested and hit.node.parent is not None and hit.node.parent in ids else ""
+
+    return [_entry(graph, table, hit.node, hit.via, hit.container, hit.source_id, holder(hit)) for hit in hits]
 
 
 def _gated_of_kind(graph: Graph, kind: str) -> list[Node]:
@@ -804,10 +842,9 @@ def build_pack(
     pack_text = _normal(" ".join([start.label, *(hit.node.label for hits in found.values() for hit in hits)]))
     entries: dict[str, list[PackEntry]] = {}
     for section in sections:
-        if section.is_universal:
-            entries[section.name] = _universal(graph, table, section, pack_text)
-        else:
-            entries[section.name] = [_entry(graph, table, hit.node, hit.via, hit.container, hit.source_id) for hit in found[section.name]]
+        rows = _universal(graph, table, section, pack_text) if section.is_universal else _held_entries(graph, table, found[section.name])
+        if rows or not section.optional:
+            entries[section.name] = rows
     pack = Pack(role, _entry(graph, table, start, ""), {name: tuple(rows) for name, rows in entries.items()})
     if expand:
         contents = _contents(graph, pack.node_ids | {start.id})
@@ -849,23 +886,40 @@ def _member_of(entry: PackEntry, by_id: Mapping[str, PackEntry]) -> tuple[str, i
     return None
 
 
+def _held_by(entry: PackEntry, by_id: Mapping[str, PackEntry]) -> list[PackEntry]:
+    """The entries that hold *entry* by its ``holder``, and theirs, nearest first."""
+    chain: list[PackEntry] = []
+    seen = {entry.id}
+    while entry.holder in by_id and entry.holder not in seen:
+        entry = by_id[entry.holder]
+        seen.add(entry.id)
+        chain.append(entry)
+    return chain
+
+
 def _grouped_rows(entries: Sequence[PackEntry]) -> list[str]:
-    """One text row per member, the containers it sits in after it in parentheses, nearest first; a container with no member in the section is a row of its own."""
+    """One text row per member, the entries it sits in after it in parentheses, nearest first; a container with no member in the section is a row of its own.
+
+    A nested node of a host's extension names what holds it (``holder``), so it is listed with it also when the holder
+    is a member with a row of its own, and each of two members of one holder is.
+    """
     by_id = {entry.id: entry for entry in entries}
     holders: dict[str, list[tuple[int, PackEntry]]] = {}
-    alone: set[str] = set()
     for entry in entries:
         found = _member_of(entry, by_id) if entry.container else None
         if found is not None:
             holders.setdefault(found[0], []).append((found[1], entry))
-        elif entry.container:
-            alone.add(entry.id)
+    around = {
+        entry.id: _held_by(entry, by_id) if entry.holder else [holder for _, holder in sorted(holders.get(entry.id, ()), key=lambda pair: pair[0])]
+        for entry in entries if not entry.container
+    }
+    listed = {holder.id for chain in around.values() for holder in chain}
     rows = []
     for entry in entries:
-        if entry.container and entry.id not in alone:
+        if entry.container and entry.id in listed:
             continue
-        around = ", ".join(_row(holder) for _, holder in sorted(holders.get(entry.id, ()), key=lambda pair: pair[0]))
-        rows.append(f"{_row(entry)} ({around})" if around else _row(entry))
+        inside = ", ".join(_row(holder) for holder in around.get(entry.id, ()))
+        rows.append(f"{_row(entry)} ({inside})" if inside else _row(entry))
     return rows
 
 

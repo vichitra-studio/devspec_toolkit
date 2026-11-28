@@ -31,7 +31,7 @@ from specdev_tools.graph.model import Graph, Node
 from specdev_tools.graph.names import ABOUT, BINDING_KIND, NFR, OBLIGATION_ROLES, REALISES, THIRD_PARTY, VERIFIER_ROLE, VERIFIES
 from specdev_tools.graph.stages import STAGES, binding_stage, bindings_of, is_retired_binding, retired_binding_ids, stage_at_least, stage_rank
 from specdev_tools.proof.proof import (
-    NOT_REQUIRED, PENDING_STAGE, PROVEN, REASON_NO_VERIFIER, REASON_UNBOUND, STAGE_UNKNOWN, ProofResult, proof, verifier_proof,
+    NOT_REQUIRED, PENDING_STAGE, PROVEN, REASON_NO_VERIFIER, REASON_UNBOUND, STAGE_UNKNOWN, ProofResult, proof, unbound_fact, verifier_proof,
 )
 from specdev_tools.proof.validity import ProofContext
 from specdev_tools.thirdparty.check import check_pins
@@ -140,7 +140,7 @@ def _unproven_reason(result: ProofResult) -> str:
     if shortfall is None or shortfall.reason == REASON_NO_VERIFIER:
         return "no verifier proves it"
     if shortfall.reason == REASON_UNBOUND:
-        return f"its verifier {shortfall.verifier} has no binding"
+        return unbound_fact(shortfall)
     return f"{shortfall.binding or shortfall.verifier} has no valid evidence ({shortfall.reason})"
 
 

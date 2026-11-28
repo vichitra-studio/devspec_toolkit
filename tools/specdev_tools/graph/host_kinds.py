@@ -25,7 +25,14 @@ items of the core schemas.  The annotated array of a toolkit STEP schema is not 
 file of that step, and through it a host would take a role decision 3 keeps from it): a line too.
 
 A host schema that fails the lint, or one of the rules above, stops the graph of that spec folder with one E520
-that lists the lines.  So does a kind nested in itself (a group that holds groups): the kinds of a file are a tree.  A spec folder with no ``extensions`` folder costs one ``isdir`` and gets the toolkit's registry
+that lists the lines.  So does a kind nested in itself (a group that holds groups): the kinds of a file are a tree.
+
+A schema file the folder check refuses (not a JSON Schema, a wrong ``$id``; ``HostSchemas.refused``) stops the graph
+before any of that, with the finding of that file in the words of the step-13 validator (``refused_schema_text``).  Its
+kinds are unknown while it is refused, so the lint of the other schemas waits: a link of a correct schema to a kind of
+the refused one would read as a link to a kind nobody declares, and send the author to the wrong file.
+
+A spec folder with no ``extensions`` folder costs one ``isdir`` and gets the toolkit's registry
 object itself.  The spec folder is always an argument: the step gate reads a head tree and a baseline tree in one
 process, and each has its own kinds.
 """
@@ -38,7 +45,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from specdev_tools.core.errors import make_error
-from specdev_tools.core.host_schemas import HOST_URI_PREFIX, data_file_of, schema_place_of
+from specdev_tools.core.host_schemas import (
+    HOST_URI_PREFIX, data_file_of, extension_id_of, find_host_schemas, refused_schema_text, schema_file_of, schema_place_of,
+)
 from specdev_tools.core.registry import SchemaRegistry, get_shared_registry
 from specdev_tools.core.scope_helpers import as_dict, dict_items, str_items
 from specdev_tools.core.step_paths import EXTENSION_STEP, EXTENSIONS_DIR_NAME
@@ -192,6 +201,28 @@ def _refused(issues: list[str]) -> HostKindsRefused:
     return HostKindsRefused(make_error("E520", message, file=EXTENSIONS_DIR_NAME, owner=_OWNER), issues)
 
 
+def _require_schema_files(repo_root: str, spec_root: str) -> None:
+    """Raise the refusal of a spec folder that holds a schema file the folder check refuses; return when it holds none.
+
+    The finding is the one the step-13 validator gives for the first such file, by file name (the same words, file and
+    owner, so a gate that hears both counts one); ``issues`` has a line for each.  One ``isdir`` for a spec folder with
+    no ``extensions`` folder.
+    """
+    if not os.path.isdir(os.path.join(spec_root, EXTENSIONS_DIR_NAME)):
+        return
+    try:
+        toolkit_uris: Iterable[str] = get_shared_registry(os.path.abspath(repo_root)).map
+    except (OSError, ValueError):  # the reason of a refused file may name a toolkit URI; with no registry it names the URI alone
+        toolkit_uris = ()
+    refused = find_host_schemas(spec_root, tuple(toolkit_uris)).refused
+    if not refused:
+        return
+    name = next(iter(refused))
+    place = f"{EXTENSIONS_DIR_NAME}/{name}"
+    error = make_error("E520", refused_schema_text(name, refused[name]), place, file=place, owner=_OWNER)
+    raise HostKindsRefused(error, [f"{EXTENSIONS_DIR_NAME}/{other} {reason}" for other, reason in refused.items()])
+
+
 def _schemas_with_host_kinds(repo_root: str, spec_root: str) -> SchemaRegistry | None:
     """The schema registry of the toolkit and the extension schemas of *spec_root*; ``None`` when the folder adds no schema that can declare a kind.
 
@@ -220,9 +251,11 @@ def host_entries(repo_root: str, spec_root: str) -> HostEntries:
     """The registry entries and the kinds of the extension schemas of *spec_root*; empty when it has no accepted schema.
 
     Raises:
-        KindRegistryError: E520, owned by step 13, when a host schema fails the annotation lint or declares a role,
-            ``top_of_graph``, ``step`` or ``files`` a host may not; the message lists every line.
+        KindRegistryError: E520, owned by step 13, when a schema file of the folder is refused (the finding of that
+            file), or when a host schema fails the annotation lint or declares a role, ``top_of_graph``, ``step`` or
+            ``files`` a host may not (the message lists every line).
     """
+    _require_schema_files(repo_root, spec_root)
     if _schemas_with_host_kinds(repo_root, spec_root) is None:
         return HostEntries()
     return _entries_of(collect_annotations(repo_root, spec_root))
@@ -303,10 +336,13 @@ def load_kind_registry(repo_root: str, spec_root: str | None = None) -> KindRegi
     registry per ``(repo_root, spec_root)``, built again when the toolkit's registry or a host schema file changed.
 
     Raises:
-        KindRegistryError: E520 when the toolkit's registry is missing or unreadable, or (owned by step 13) when an
-            extension schema of *spec_root* declares a kind or a link the graph cannot use.
+        KindRegistryError: E520 when the toolkit's registry is missing or unreadable, or (owned by step 13) when a
+            schema file of the extensions folder of *spec_root* is refused, or when an extension schema declares a
+            kind or a link the graph cannot use.
     """
     base = toolkit_kinds.load_kind_registry(repo_root)
+    if spec_root is not None:
+        _require_schema_files(repo_root, spec_root)
     schemas = _schemas_with_host_kinds(repo_root, spec_root) if spec_root is not None else None
     if schemas is None or spec_root is None:
         return base
@@ -366,3 +402,9 @@ def verifier_naming(graph: Graph, node: Node) -> str | None:
     if decl is None or not decl.host:
         return None
     return NAMED_IN_LINK if any(link.field == VERIFIED_BY for link in decl.links) else DECLARED_IN_SCHEMA
+
+
+def declaring_schema(node: Node) -> str:
+    """Where the kind of *node*, a node of an extension, is declared, for the advice of a finding: the schema file beside the data file the node is in (``extensions/ext_01_database.schema.json``, relative to the spec root)."""
+    extension_id = extension_id_of(os.path.basename(node.file))
+    return schema_file_of(extension_id) if extension_id is not None else "the schema of its extension"

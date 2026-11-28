@@ -39,12 +39,17 @@ def validate_canonical_integrity(
     require_manifest_schema_registration: bool = True,
     project_canon_dir: str | None = None,
     spec_root: str | None = None,
+    extension_schema_errors: bool = True,
 ) -> list[SpecError]:
     """Canonical integrity of every artifact under *spec_dir*.
 
     *spec_root* is the spec folder the caller was told (``--spec-root``); *spec_dir* itself when absent.  Its
     extension schemas are known beside the toolkit's (``get_shared_registry``), and its place says which file is a
     file of the extensions folder.
+
+    *extension_schema_errors* is ``False`` from a caller that also validates each file against its schema
+    (``spec-check``, ``validate-all``): why a file of the extensions folder has no schema to be read by (a wrong
+    ``$schema``, a schema that is not loaded) is said there, once, and is not said again here.
     """
     spec_dir_abs = os.path.abspath(spec_dir)
     if not os.path.isdir(spec_dir_abs):
@@ -72,7 +77,7 @@ def validate_canonical_integrity(
             continue
         rel = os.path.relpath(path, repo_root)
         schema_registry, schema, schema_uri, schema_error = _schema_for(path, rel, data, loaded)
-        if schema_error:
+        if schema_error and (extension_schema_errors or not is_extension_file(path, known_root)):
             errors.append(_owned_by_its_step(schema_error, path, known_root))
         enforce_unresolved_for_doc = enforce_unresolved_semantics and schema_error is None
         errors.extend(
