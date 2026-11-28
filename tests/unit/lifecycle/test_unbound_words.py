@@ -102,6 +102,7 @@ def test_a_binding_that_does_not_prove_the_obligation_of_an_extension_is_named_a
     assert "has no binding" not in message
     assert REUSED_BINDING in message  # it names the binding the verifier has
     assert f"proves {table}" in message and "no binding" in message  # and says that none proves the node the criterion refines
+    assert "add one that does with `specdev verify bind" in message and "bind it again" not in message  # the way out of this fact, not of a stage that is too low
     [command] = BIND.findall(message)
     assert f"specdev verify bind {OTHER_FIXTURE} --proves {table} " in command, command
     written = _run_the_command_given(host, message)
@@ -157,6 +158,7 @@ def test_a_verifier_that_proves_no_node_of_the_obligation_is_given_no_bind_comma
     assert len(of_the_other) == 1 and "has no binding" not in of_the_other[0], message
     assert REUSED_BINDING in of_the_other[0] and f"proves {CRITERION}" in of_the_other[0]
     assert "verify bind" not in of_the_other[0], message  # every bind of it for this node is refused (E331), so none is offered
+    assert "`specdev node " in of_the_other[0] and "shows what it proves and its bindings" in of_the_other[0], message  # where to look, in the place of a command
 
 
 def test_a_bind_that_the_tool_refuses_is_not_offered(tmp_path: Path) -> None:
@@ -187,6 +189,7 @@ def test_a_binding_below_the_stage_the_node_needs_is_named_with_its_stage_and_th
     assert message.startswith(f"task-criterion {LATENCY_CRITERION}: its verifier {LATENCY_FIXTURE} ")
     assert "has no binding" not in message
     assert f"binding {LATENCY_BINDING} at stage dev" in message and f"{NFR} needs stage staging" in message, message
+    assert "bind it again at that stage with `specdev verify bind" in message and "add one that does" not in message, message
     assert _run_the_command_given(host, message) == LATENCY_BINDING  # the command given writes that binding again, at the stage its node needs
     assert json.loads((_records(host) / f"{LATENCY_BINDING}.json").read_text(encoding="utf-8"))["records"][0]["stage"] == "staging"
     assert LATENCY_CRITERION not in _close(host)  # a staging binding does not hold the close up
