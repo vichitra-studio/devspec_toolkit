@@ -609,8 +609,9 @@ class PackEntry:
     reached by a ``parent`` hop: it holds a member of its section instead of being one.  ``source_id`` is the id of the
     node a hop reached this one from (empty for the start set and for a whole kind); with ``container`` it names the
     member the container holds.  ``via`` is only the label printed for a reader.  ``holder`` is the id of the node
-    that holds this one (its parent in the graph) when that node is in the same section and this one is a node of a
-    host's extension, an obligation or a container; empty for every node of the toolkit's kinds.
+    that holds this one (its parent in the graph) when that node is in the same section and is a container of it, or,
+    for a node of a host's extension that is an obligation or a container, any node of it; empty otherwise.  Only the
+    text row reads it.
     """
 
     id: str
@@ -706,13 +707,20 @@ def _entry(graph: Graph, table: RecipeTable, node: Node, via: str, container: bo
 
 
 def _held_entries(graph: Graph, table: RecipeTable, hits: Sequence[Reached]) -> list[PackEntry]:
-    """The rows of a traversed section; a nested node of a host's extension (an obligation, or a container) names the node that holds it when the section has that node too."""
+    """The rows of a traversed section; a node names the node that holds it (its parent) when the section has that node too and it is a container of the section, or, for a nested node of a host's extension (an obligation, or a container), whatever it is.
+
+    So each member of a container names it, not only the member the container was reached from.
+    """
+    containers = {hit.node.id for hit in hits if hit.container}
     ids = {hit.node.id for hit in hits}
 
     def holder(hit: Reached) -> str:
+        parent = hit.node.parent
+        if parent is None or parent not in ids:
+            return ""
         decl = graph.decls.get(hit.node.kind)
         nested = decl is not None and decl.host and (decl.role in OBLIGATION_ROLES or hit.container)
-        return hit.node.parent if nested and hit.node.parent is not None and hit.node.parent in ids else ""
+        return parent if nested or parent in containers else ""
 
     return [_entry(graph, table, hit.node, hit.via, hit.container, hit.source_id, holder(hit)) for hit in hits]
 

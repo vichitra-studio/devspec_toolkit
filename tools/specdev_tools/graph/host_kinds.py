@@ -210,11 +210,11 @@ def _require_schema_files(repo_root: str, spec_root: str) -> None:
     """
     if not os.path.isdir(os.path.join(spec_root, EXTENSIONS_DIR_NAME)):
         return
-    try:
-        toolkit_uris: Iterable[str] = get_shared_registry(os.path.abspath(repo_root)).map
+    try:  # the toolkit's documents: the same reasons as the step-13 validator's, which hands them too
+        toolkit: Mapping[str, Any] = get_shared_registry(os.path.abspath(repo_root)).store
     except (OSError, ValueError):  # the reason of a refused file may name a toolkit URI; with no registry it names the URI alone
-        toolkit_uris = ()
-    refused = find_host_schemas(spec_root, tuple(toolkit_uris)).refused
+        toolkit = {}
+    refused = find_host_schemas(spec_root, toolkit).refused
     if not refused:
         return
     name = next(iter(refused))

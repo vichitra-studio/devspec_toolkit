@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
@@ -37,12 +38,13 @@ from specdev_tools.core.json_utils import (
     json_write_atomic,
     patch_text,
 )
-from specdev_tools.core.step_paths import is_extension_file
+from specdev_tools.core.step_paths import EXTENSION_STEP, is_extension_file
 from specdev_tools.graph.build import build_graph
 from specdev_tools.graph.check import check_alias_space
 from specdev_tools.graph.contract import value_at
 from specdev_tools.graph.ids import check_unique_ids, mint_slug, suggest_prefix
-from specdev_tools.graph.kinds import SEED_KIND, KindDecl, load_kind_registry
+from specdev_tools.graph.host_kinds import load_kind_registry
+from specdev_tools.graph.kinds import SEED_KIND, KindDecl
 from specdev_tools.graph.lifecycle import LIFECYCLE_KEY
 from specdev_tools.graph.model import Graph, Link, Node, node_label
 from specdev_tools.graph.queries import require_known_step, unknown_node_error
@@ -396,27 +398,132 @@ def _step_file(graph: Graph, spec_root: str, step: str) -> str:
     return files[0]
 
 
-def _collection_decl(repo_root: str, step: str, path: str) -> KindDecl:
-    """The kind whose collection is *path* in a file of *step*; E767 naming the collections there are when none is."""
-    declared = [kind for file in load_kind_registry(repo_root).files if file.step == step for kind in file.kinds]
-    for kind in declared:
-        if kind.array_path.removesuffix("{}").lstrip(".") == path.lstrip("."):  # a map-keyed collection is declared as `.name{}`
-            return kind
+def _is_collection(kind: KindDecl, path: str) -> bool:
+    return kind.array_path.removesuffix("{}").lstrip(".") == path.lstrip(".")  # a map-keyed collection is declared as `.name{}`
+
+
+def _collection_decl(repo_root: str, spec_root: str, step: str, path: str, spec_shown: str) -> tuple[str | None, KindDecl]:
+    """The file and the kind whose collection is *path* in *step*; E767 naming the collections there are when none is.
+
+    The file of the step comes first (``None``: the one ``_step_file`` gives); then the data files of the extensions
+    of *spec_root*, by the kinds their schemas declare (``graph.host_kinds``): the one data file that declares the
+    collection is the file.  Two or more are refused, naming each with the ``json insert`` by path that writes into it
+    (*spec_shown* is the spec folder as that command names it).
+    """
+    own: list[KindDecl] = []
+    data: list[tuple[str, KindDecl]] = []
+    for file in load_kind_registry(repo_root, spec_root).files:
+        if file.step != step:
+            continue
+        in_folder = not file.is_glob and is_extension_file(os.path.join(spec_root, file.pattern), spec_root)
+        for kind in file.kinds:
+            if in_folder:
+                data.append((file.pattern, kind))
+            else:
+                own.append(kind)
+    found = next((kind for kind in own if _is_collection(kind, path)), None)
+    if found is not None:
+        return None, found
+    held = [(place, kind) for place, kind in data if _is_collection(kind, path)]
+    if len(held) == 1:
+        return held[0]
+    if held:
+        ways = "; ".join(f"`specdev json insert {spec_shown}/{place} {path} '<item>'`" for place, _kind in held)
+        raise _refuse(
+            f"step {step} has the node collection {path} in {len(held)} data files of its extensions "
+            f"({', '.join(place for place, _kind in held)}); write into one of them by its path: {ways}"
+        )
     names = ", ".join(sorted(
-        f"{kind.array_path.removesuffix('{}')} ({kind.kind}, map: not added by this command)" if kind.map_keyed
-        else f"{kind.array_path} ({kind.kind})"
-        for kind in declared
+        [
+            f"{kind.array_path.removesuffix('{}')} ({kind.kind}, map: not added by this command)" if kind.map_keyed
+            else f"{kind.array_path} ({kind.kind})"
+            for kind in own
+        ] + [f"{kind.array_path} ({kind.kind}, in {place})" for place, kind in data]
     )) or "none"
     raise _refuse(f"step {step} has no node collection {path}; its collections: {names}")
 
 
-def _plan_step_insert(graph: Graph, spec_root: str, repo_root: str, request: WriteRequest) -> _Edit:
-    """The edit of ``insert --step``: the new node appended to the collection of the step's file, its ids minted."""
+_EXTENSION_KIND = "extension"
+_NONE_REQUIRED = "none-required"
+RATIONALE_PLACEHOLDER = "<why the project needs this extension>"
+
+
+def _canonical_refs_of(value: Any) -> list[dict[str, Any]]:
+    """The canonical refs (a ``*_ref`` object whose ``id`` starts ``cn:``) *value* holds, at any depth, in the order met."""
+    found: list[dict[str, Any]] = []
+    if isinstance(value, dict):
+        for key, held in value.items():
+            if key.endswith("_ref") and isinstance(held, dict) and str(held.get("id", "")).startswith("cn:"):
+                found.append(held)
+            found.extend(_canonical_refs_of(held))
+    elif isinstance(value, list):
+        for held in value:
+            found.extend(_canonical_refs_of(held))
+    return found
+
+
+def _refuse_entry_of_none_required(content: str, rel: str, item: dict[str, Any], decl: KindDecl, spec_shown: str, roots_shown: str) -> None:
+    """E767 for the first entry of a manifest whose decision is ``none-required`` (DEVSPEC-341, the operator's ruling).
+
+    An insert changes no recorded decision as a side effect: the words say why the entry is refused and give the way
+    out, one ``json patch --batch`` that changes the decision, its rationale, the entries and ``canonical_refs_used``
+    together (every op a ``patch`` of the whole value, so it holds whether the arrays are there or not), then the
+    ``attest`` of the entry, with the roots as named from the host root (*roots_shown*), so that it runs as printed
+    there.  The one placeholder of the ops is the rationale.  Nothing for any other status.
+    """
+    document = json.loads(content)
+    decision = document.get("extension_decision") if isinstance(document, dict) else None
+    if not isinstance(decision, dict) or decision.get("status") != _NONE_REQUIRED:
+        return
+    entries = [*(document.get("extensions") or []), item]
+    labels = list(document.get("canonical_refs_used") or [])
+    labels += [ref for ref in _canonical_refs_of(item) if all(ref.get("id") != held.get("id") for held in labels if isinstance(held, dict))]
+    ops = [
+        {"op": "patch", "path": ".extension_decision.status", "value": "extensions-required"},
+        {"op": "patch", "path": ".extension_decision.rationale", "value": RATIONALE_PLACEHOLDER},
+        {"op": "patch", "path": ".extensions", "value": entries},
+        {"op": "patch", "path": ".canonical_refs_used", "value": labels},
+    ]
+    entry_id = item.get(decl.id_field or "") or "<extension-id>"
+    raise _refuse(
+        f"the decision of {rel} is {_NONE_REQUIRED} (.extension_decision.status), which allows no entry in .extensions, "
+        "so the entry is not inserted and nothing was written. The first entry changes that decision, its rationale and "
+        "the canonical labels it uses (canonical_refs_used) in one write. Write these operations into a file, with the "
+        f"rationale in place of {RATIONALE_PLACEHOLDER}:\n"
+        f"{json.dumps(ops, ensure_ascii=False)}\n"
+        f"then run `specdev json patch {spec_shown}/{rel} --batch <ops-file>` and `specdev attest {entry_id} --yes {roots_shown}`",
+        node_id=entry_id if entry_id != "<extension-id>" else None,
+    )
+
+
+def _roots_shown(repo_root: str, spec_root: str, git_root: str | None) -> str:
+    """The three roots as a command run from the host root names them: ``--repo-root ./devspec_toolkit --spec-root spec --git-root .``."""
+    from specdev_tools.canonical.integrity import toolkit_from_host
+    from specdev_tools.graph.gitview import host_root_of
+
+    toolkit = toolkit_from_host(host_root_of(spec_root, git_root), repo_root)
+    return f"--repo-root {shlex.quote(toolkit)} --spec-root {shlex.quote(_spec_shown(spec_root, git_root))} --git-root ."
+
+
+def _spec_shown(spec_root: str, git_root: str | None) -> str:
+    """The spec folder as a command run from the host root names it (``spec``, ``sub/spec``)."""
+    from specdev_tools.graph.gitview import host_root_of, relative_inside
+
+    return relative_inside(host_root_of(spec_root, git_root), spec_root) or os.path.basename(os.path.abspath(spec_root))
+
+
+def _plan_step_insert(graph: Graph, spec_root: str, repo_root: str, request: WriteRequest, git_root: str | None = None) -> _Edit:
+    """The edit of ``insert --step``: the new node appended to the collection of the step's file, its ids minted.
+
+    A collection the file of the step does not have is looked for in the data files of the extensions of the spec
+    (``_collection_decl``): the one that declares it takes the item.
+    """
     step, path = request.step or "", request.path or ""
     rel = _step_file(graph, spec_root, step)
     if not _COLLECTION_PATH.match(path):
         raise _refuse(f"the collection path {path!r} must be a plain jq path such as .functional_requirements")
-    decl = _collection_decl(repo_root, step, path)
+    data_file, decl = _collection_decl(repo_root, spec_root, step, path, _spec_shown(spec_root, git_root))
+    rel = data_file or rel
     if decl.map_keyed:
         raise _refuse(f"{path} is a map keyed by id, and `specdev json insert --step` does not add to a map")
     payload = _parse_payload(request.value, request.raw)
@@ -428,6 +535,8 @@ def _plan_step_insert(graph: Graph, spec_root: str, repo_root: str, request: Wri
     minted: list[str] = []
     item = with_ids(payload, decl, set(graph_known_ids(graph)), minted)
     content = _read_file(spec_root, rel)
+    if data_file is None and step == EXTENSION_STEP and decl.kind == _EXTENSION_KIND:
+        _refuse_entry_of_none_required(content, rel, item, decl, _spec_shown(spec_root, git_root), _roots_shown(repo_root, spec_root, git_root))
     try:
         new_text = insert_text(content, path, json.dumps(item), True, create=True)
     except JsonUtilsError as error:
@@ -548,11 +657,11 @@ def broken_holders(graph: Graph, deleted: Iterable[str]) -> list[BrokenLink]:
 
 # --- running a write ------------------------------------------------------------------------------------------------
 
-def _plan_edit(graph: Graph, spec_root: str, repo_root: str, request: WriteRequest) -> _Edit:
+def _plan_edit(graph: Graph, spec_root: str, repo_root: str, request: WriteRequest, git_root: str | None = None) -> _Edit:
     if request.action not in ACTIONS:
         raise ValueError(f"action must be one of {', '.join(ACTIONS)}, not {request.action!r}")
     if request.step is not None:
-        return _plan_step_insert(graph, spec_root, repo_root, request)
+        return _plan_step_insert(graph, spec_root, repo_root, request, git_root)
     return _plan_node_edit(graph, spec_root, repo_root, request)
 
 
@@ -591,7 +700,7 @@ def _apply_edit(
 
 
 def _write_on(graph: Graph, spec_root: str, repo_root: str, git_root: str, request: WriteRequest, *, write: bool) -> WriteResult:
-    edit = _plan_edit(graph, spec_root, repo_root, request)
+    edit = _plan_edit(graph, spec_root, repo_root, request, git_root)
     return _apply_edit(graph, spec_root, repo_root, git_root, edit, action=request.action, full=request.full, write=write)
 
 

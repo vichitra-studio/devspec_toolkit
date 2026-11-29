@@ -591,7 +591,8 @@ def test_stage_1_two_extensions_are_declared_and_their_files_written(stages: Sta
 
     # The first entry of a manifest that says none-required: the insert is refused, one batch write does it (guide, "Later changes").
     x.exits(s["insert_refused"], 1, "the first entry of a none-required manifest")
-    x.says(s["insert_refused"], "E767", "has more items than the schema allows")
+    # DEVSPEC-341 scenario 1 (the operator's ruling): the refusal says why, and gives the batch write and the attest as the way out.
+    x.says(s["insert_refused"], "E767", "is none-required", "allows no entry", "--batch <ops-file>", "--yes")
     x.equal("the refused insert wrote no entry", s.notes["entries_after_refused_insert"], [])
     x.exits(s["batch"], 0)
     manifest = s.notes["manifest"]

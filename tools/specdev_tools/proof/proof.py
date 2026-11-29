@@ -5,7 +5,8 @@ of a set of nodes into the findings a gate prints.  The routing follows the desi
 proven by the fixtures (and jobs) that verify them; environments, gates and secrets by the jobs that realise them; a rule by
 its enforcer (a job, a listed command or a person's attestation); a threat or an edge case when all its mitigations are; a
 functional requirement when all its criteria are; a charter item or capability when everything derived from it is; a task
-criterion by its own ``verified_by`` verifier; an obligation that names verifiers in its own ``verified_by`` (one of an
+criterion, for each node it refines, by those of its own ``verified_by`` verifiers that can prove that node (the predicate
+of E745, ``validation.graph_checks.refinement.can_prove``); an obligation that names verifiers in its own ``verified_by`` (one of an
 extension) by those too.  Every verifier must be satisfied: the spec declared them all.
 
 A verifier is satisfied at a gate when each of its bindings whose stage is at or below the gate's cap has valid, passing
@@ -37,6 +38,7 @@ from specdev_tools.proof.validity import (
 )
 from specdev_tools.trace.coverage import exemption
 from specdev_tools.trace.history import contained, containers_of
+from specdev_tools.validation.graph_checks import refinement
 from specdev_tools.verify.bind import BindRequest, plan_bind, proved_ids, targets_of
 from specdev_tools.verify.records import Binding, Evidence, attestations_about, binding_of
 
@@ -111,6 +113,8 @@ class _Outcome:
 
 
 _PRECEDENCE = (UNPROVEN, UNBOUND, NO_VERIFIER, PENDING_STAGE)
+_FAILING = _PRECEDENCE[:3]
+"""The statuses that leave an obligation not proven at any gate."""
 
 
 def _combine(obligation: str, outcomes: Sequence[_Outcome]) -> ProofResult:
@@ -312,10 +316,32 @@ class _Prover:
         return outcomes
 
     def _task_criterion(self, node: Node) -> list[_Outcome]:
+        """The outcomes of a task criterion: for each node it refines, those of the listed verifiers that can prove that node (``refinement.can_prove``, the predicate of E745).
+
+        A listed verifier that can prove none of the refined nodes is not asked.  For a refined node that no listed
+        verifier can prove, every listed verifier is asked for it (the words of a verifier with no binding for it); should
+        they all stand, the node is still not proven (``NO_VERIFIER``).  A criterion that refines nothing asks each
+        verifier for any node.  The outcomes come by verifier, then by refined node.
+        """
         verifiers = [self.graph.by_id[name] for name in link_targets(self.graph, node, VERIFIED_BY) if name in self.graph.by_id]
         verifiers = [verifier for verifier in verifiers if verifier.role == VERIFIER_ROLE and exemption(verifier) is None and not is_retired_verifier(verifier, self.graph)]
         refined = [self.graph.by_id[name] for name in link_targets(self.graph, node, REFINES) if name in self.graph.by_id]
-        return [self.verifier_outcome(verifier, obligation) for verifier in verifiers for obligation in (refined or [None])]
+        if not refined or not verifiers:
+            return [self.verifier_outcome(verifier, None) for verifier in verifiers]
+        provers = {obligation.id: {verifier.id for verifier in verifiers if refinement.can_prove(self.graph, verifier, obligation)} for obligation in refined}
+        asked = {obligation: ids or {verifier.id for verifier in verifiers} for obligation, ids in provers.items()}
+        by_node: dict[str, list[_Outcome]] = {obligation.id: [] for obligation in refined}
+        outcomes: list[_Outcome] = []
+        for verifier in verifiers:
+            for obligation in refined:
+                if verifier.id in asked[obligation.id]:
+                    outcome = self.verifier_outcome(verifier, obligation)
+                    by_node[obligation.id].append(outcome)
+                    outcomes.append(outcome)
+        for obligation in refined:
+            if not provers[obligation.id] and not any(outcome.status in _FAILING for outcome in by_node[obligation.id]):
+                outcomes.append(_Outcome(NO_VERIFIER, (Shortfall(obligation.id, None, REASON_NO_VERIFIER),)))
+        return outcomes
 
     def _mitigated(self, node: Node, visiting: frozenset[str]) -> list[_Outcome]:
         outcomes: list[_Outcome] = []

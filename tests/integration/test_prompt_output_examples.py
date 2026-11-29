@@ -323,12 +323,15 @@ def test_open_item_forms_cover_the_three_states_of_the_plan(tmp_path: Path, exam
     assert run_cli("json", "patch", path, ".execution", json.dumps({"emergent_ambiguities": [one]}), "--repo-root", str(ROOT))[0] == 0
     assert run_cli("json", "insert", path, ".execution.emergent_ambiguities", json.dumps(two), "--repo-root", str(ROOT))[0] == 0
     assert [i["id"] for i in json.loads(Path(path).read_text(encoding="utf-8"))["execution"]["emergent_ambiguities"]] == ["amb-new-first", "amb-new-second"]
-    # The state the prompt warns about: a block that holds records but no array refuses `insert`, `patch` of the array works.
+    # A block that holds records but no array: `patch` of the array works, and (DEVSPEC-341) so does `insert`, which
+    # creates the array the schema declares; the records stay.
     other = _host_without_plan(tmp_path / "second")
     run_on_example(other, "step", "create", "16a", "account_recovery", "--from", _write_draft(tmp_path, "plan.json", plan_in))
     assert run_on_example(other, "plan", "record", f"{ITEM}/a01", "--outcome", "done")[0] == 0
     other_path = str(other / "spec" / PLAN_FILE)
-    assert run_cli("json", "insert", other_path, ".execution.emergent_ambiguities", json.dumps(one), "--repo-root", str(ROOT))[0] != 0
+    assert run_cli("json", "insert", other_path, ".execution.emergent_ambiguities", json.dumps(one), "--repo-root", str(ROOT))[0] == 0
+    execution = json.loads(Path(other_path).read_text(encoding="utf-8"))["execution"]
+    assert execution["emergent_ambiguities"] == [one] and execution["records"], execution
     assert run_cli("json", "patch", other_path, ".execution.emergent_ambiguities", json.dumps([one]), "--repo-root", str(ROOT))[0] == 0
     # The second form also covers a plan with no `execution` block (it creates the block).
     third = _host_without_plan(tmp_path / "third")

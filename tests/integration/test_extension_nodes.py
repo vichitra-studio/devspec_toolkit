@@ -399,12 +399,14 @@ def test_json_insert_step_13_adds_an_entry_to_the_manifest_of_a_spec_with_an_ext
     assert _entries(host, "ext-02-cache") == [("justified_by", FR)] and _text(host, DATA_PLACE) == data_before
 
 
-def test_json_insert_step_13_takes_no_collection_of_an_extension_file(capsys: pytest.CaptureFixture[str], host: Path) -> None:
-    before = _text(host, DATA_PLACE), _text(host, MANIFEST)
+def test_json_insert_step_13_puts_a_collection_of_an_extension_file_into_that_file(capsys: pytest.CaptureFixture[str], host: Path) -> None:
+    """DEVSPEC-341 scenario 3: the one data file whose schema declares ``.tables`` takes the item; the manifest is unchanged."""
+    manifest_before = _text(host, MANIFEST)
     new_table = {**table(_read(host, DATA_PLACE), PARKED_TABLE), "table_id": "tbl-audit"}
     code, out, err = _run(capsys, host, "json", "insert", "--step", "13", ".tables", json.dumps(new_table))
-    assert code == 1 and "E767" in out + err and ".extensions" in out + err, out + err  # the collections of the step's file, the manifest
-    assert (_text(host, DATA_PLACE), _text(host, MANIFEST)) == before
+    assert code == 0, out + err
+    assert [item["table_id"] for item in _read(host, DATA_PLACE)["tables"]][-1] == "tbl-audit"
+    assert _text(host, MANIFEST) == manifest_before
 
 
 # --- the ambiguities of an extension data file are read like a step file's (decision 8) ----------------------------------

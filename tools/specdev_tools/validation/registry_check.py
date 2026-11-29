@@ -55,6 +55,7 @@ from typing import Any
 
 from ..core.entry_key_registry import REGISTRY_FILENAME, parse_array_path, is_glob_key, iter_nodes, match_glob_key
 from ..core.errors import SpecError
+from ..core.host_schemas import HOST_URI_RE
 
 _SENTINEL_KEYS = frozenset({"canonical_refs_used", "canonical_proposals"})
 
@@ -392,9 +393,14 @@ def _check_unregistered_arrays(
 
     Every top-level ``.json`` file of the spec root is scanned, registered or
     not: a file the registry does not know gets W614 for each of its
-    id-bearing arrays.
+    id-bearing arrays, except a file whose ``$schema`` names an extension
+    (``vc:ext-NN-<topic>``): its kinds are the host's, and step 13 reports a
+    data file at the wrong place (DEVSPEC-337).  The advice says what the one
+    who can act can do (``_advice``): for a file a toolkit schema judges, the
+    toolkit's procedure; for any other, what a host can do with the file.
     """
     errs: list[SpecError] = []
+    toolkit_uris = _toolkit_schema_uris(repo_root)
 
     # Build the full doc once to get _sentinels
     registry_doc = _load_registry_doc(repo_root)
@@ -428,6 +434,11 @@ def _check_unregistered_arrays(
 
         if not isinstance(data, dict):
             continue
+        schema_uri = data.get("$schema")
+        schema_uri = schema_uri.strip() if isinstance(schema_uri, str) else None
+        if schema_uri is not None and HOST_URI_RE.match(schema_uri):
+            continue
+        advice = _advice(fname, schema_uri, toolkit_uris, step_file=fname in registry)
 
         for key, val in data.items():
             if key in excluded_keys:
@@ -461,13 +472,43 @@ def _check_unregistered_arrays(
                     code="W614",
                     message=(
                         f"R004 UNREGISTERED_ARRAY {fname}:{array_path} "
-                        f"(kind={inferred_kind}). "
-                        f"Update toolkit schema and re-run specdev registry-generate."
+                        f"(kind={inferred_kind}). {advice}"
                     ),
                     path=fname,
                 ))
 
     return errs
+
+
+_TOOLKIT_ADVICE = "Update toolkit schema and re-run specdev registry-generate."
+
+
+def _toolkit_schema_uris(repo_root: str) -> frozenset[str]:
+    """The schema URIs ``<repo_root>/tools/schema_registry.json`` maps to a schema file; none when it is absent or unreadable."""
+    path = os.path.join(repo_root, "tools", "schema_registry.json")
+    try:
+        mapping = _load_json(path)
+    except (OSError, json.JSONDecodeError):
+        return frozenset()
+    return frozenset(uri for uri in mapping if isinstance(uri, str)) if isinstance(mapping, dict) else frozenset()
+
+
+def _advice(fname: str, schema_uri: str | None, toolkit_uris: frozenset[str], *, step_file: bool = False) -> str:
+    """What the W614 of the file *fname* tells to do.
+
+    A file a schema of the toolkit judges (its ``$schema`` is mapped by ``tools/schema_registry.json``), or the file of
+    a step (*step_file*: the registry names it; a wrong ``$schema`` there is schema validation's finding), holds an
+    array the toolkit's schema has and its registry does not: the toolkit's own procedure.  Any other file is no file
+    of a step, and neither the toolkit's schema nor its registry is a host's to change: what a host can do with the file.
+    """
+    if step_file or (schema_uri is not None and schema_uri in toolkit_uris):
+        return _TOOLKIT_ADVICE
+    why = f'its "$schema" "{schema_uri}" names no schema of the toolkit' if schema_uri else 'it has no "$schema"'
+    return (
+        f"No toolkit schema judges {fname} ({why}), so it is not the file of a step: "
+        f"move it out of the spec folder, or declare it as an extension of step 13 "
+        f"(its schema and data file in the extensions folder of the spec, its entry in 13_extension_manifest.json)."
+    )
 
 
 # ---------------------------------------------------------------------------

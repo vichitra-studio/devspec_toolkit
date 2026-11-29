@@ -309,3 +309,51 @@ class TestMakeRemediation:
         err = SpecError(code="E530", message="test", subcode="UNRESOLVED_NFR_REF", value="nfr-123")
         d = error_to_dict(err)
         assert "remediation" not in d
+
+
+# --- the E110 canon-accept command from the host root (DEVSPEC-336, the lead's Decision 2) -------------------------
+
+_E110 = dict(code="E110", message="UNKNOWN_CANONICAL_ID cn:project:capability:x 04_fr_list.json:canonical_refs_used[1]",
+             subcode="UNKNOWN_CANONICAL_ID", file="04_fr_list.json", jq_path=".canonical_refs_used[1]", value="cn:project:capability:x")
+
+
+def test_an_e110_without_host_roots_gives_the_dict_of_before() -> None:
+    entry = error_to_dict(SpecError(**_E110))
+    assert entry == {
+        "code": "E110", "message": _E110["message"], "severity": "error", "subcode": "UNKNOWN_CANONICAL_ID",
+        "file": "04_fr_list.json", "jq_path": ".canonical_refs_used[1]", "value": "cn:project:capability:x",
+        "remediation": {
+            "guide_code": "E110-UNKNOWN_CANONICAL_ID",
+            "parameters": {
+                "fix_kind": "REGISTER_CANON_ENTRY",
+                "candidates": [{
+                    "kind": "canon_accept",
+                    "command": 'specdev canon-accept --from "04_fr_list.json" --repo-root ./devspec_toolkit --git-root . --namespace cn:project: --owner product',
+                    "rationale": "Add 'cn:project:capability:x' to canonical_proposals in the artifact, then run canon-accept to promote it into spec/canon/",
+                }],
+                "references": [],
+            },
+            "owner_story": "Canonical ID 'cn:project:capability:x' is not registered — declare it in canonical_proposals then run specdev canon-accept",
+        },
+    }
+
+
+def test_an_e110_with_host_roots_names_the_file_and_the_toolkit_from_the_host_root() -> None:
+    entry = error_to_dict(SpecError(**_E110, host_roots=("sub/spec", "./devspec_toolkit")))
+    (candidate,) = entry["remediation"]["parameters"]["candidates"]
+    assert candidate["command"] == (
+        "specdev canon-accept --from sub/spec/04_fr_list.json --repo-root ./devspec_toolkit --git-root . --namespace cn:project: --owner product"
+    )
+    assert "host_roots" not in entry and "sub/spec" not in json.dumps({k: v for k, v in entry.items() if k != "remediation"})
+
+
+def test_a_path_with_a_space_is_quoted_for_the_shell() -> None:
+    entry = error_to_dict(SpecError(**_E110, host_roots=("my spec", "/opt/the toolkit")))
+    (candidate,) = entry["remediation"]["parameters"]["candidates"]
+    assert "--from 'my spec/04_fr_list.json' --repo-root '/opt/the toolkit' --git-root ." in candidate["command"], candidate
+
+
+def test_the_host_roots_are_no_part_of_what_a_finding_is() -> None:
+    plain, rooted = SpecError(**_E110), SpecError(**_E110, host_roots=("spec", "."))
+    assert plain == rooted and hash(plain) == hash(rooted) and len({plain, rooted}) == 1
+    assert "host_roots" not in repr(rooted) and plain.render() == rooted.render()

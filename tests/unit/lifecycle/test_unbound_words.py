@@ -150,9 +150,12 @@ def test_the_words_of_a_binding_that_does_not_prove_the_node_agree_at_the_close_
 
 
 def test_a_verifier_that_proves_no_node_of_the_obligation_is_given_no_bind_command(tmp_path: Path) -> None:
-    """A second verifier of the criterion that verifies another node: no ``verify bind`` of it can prove the refined node, so none is given."""
+    """The only verifier of the criterion verifies another node: no ``verify bind`` of it can prove the refined node, so none is given.
+
+    (DEVSPEC-342: a listed verifier that can prove none of the refined nodes is asked only when no listed verifier can prove the node.)
+    """
     host = ready_host(tmp_path)
-    edit_doc(host, "14_roadmap.json", lambda doc: doc["milestones"][0]["tasks"][0]["acceptance_criteria"][0]["verified_by"].append(OTHER_FIXTURE))
+    edit_doc(host, "14_roadmap.json", lambda doc: doc["milestones"][0]["tasks"][0]["acceptance_criteria"][0].update(verified_by=[OTHER_FIXTURE]))
     message = _close(host)[EXPIRED]
     of_the_other = [part for part in message.split("; task-criterion ") if f"its verifier {OTHER_FIXTURE} " in part]
     assert len(of_the_other) == 1 and "has no binding" not in of_the_other[0], message

@@ -175,9 +175,12 @@ def build_id_index(schema_dir: str, spec_root: Optional[str] = None) -> Dict[str
     With *spec_root* (the spec folder of the file being resolved), the accepted
     extension schemas of that folder (``<spec_root>/extensions/*.schema.json``,
     see ``core/host_schemas.py``) are indexed too; none of them takes a toolkit
-    ``$id``.  ``None``, or a folder with no such schema, gives the toolkit's index alone.
+    ``$id``.  ``None``, or a folder with no such schema, gives the toolkit's index alone.  The toolkit is handed to
+    ``find_host_schemas`` as its documents, as the step-13 validator hands it (``SchemaRegistry.store``): an extension
+    schema with a ``$ref`` whose pointer into a toolkit schema names nothing is refused here too, and not indexed.
     """
     index = {}
+    documents: Dict[str, Any] = {}
     # Primary: schema/**/*.schema.json
     for path in glob_mod.glob(os.path.join(schema_dir, '**/*.schema.json'), recursive=True):
         try:
@@ -185,6 +188,7 @@ def build_id_index(schema_dir: str, spec_root: Optional[str] = None) -> Dict[str
                 data = json.load(f)
                 if isinstance(data, dict) and '$id' in data:
                     index[data['$id']] = path
+                    documents[data['$id']] = data
         except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             continue
 
@@ -197,10 +201,11 @@ def build_id_index(schema_dir: str, spec_root: Optional[str] = None) -> Dict[str
                     data = json.load(f)
                     if isinstance(data, dict) and '$id' in data:
                         index[data['$id']] = path
+                        documents[data['$id']] = data
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 continue
 
-    index.update(find_host_schemas(spec_root, index).paths)
+    index.update(find_host_schemas(spec_root, documents).paths)
     return index
 
 
@@ -871,10 +876,13 @@ def json_patch(
 _BATCH_VERBS = {"patch": "update", "insert": "insert into", "delete": "delete"}
 
 
-def _apply_batch_item(index: int, item: Any, content: str, location: str) -> tuple[str, str, str, Optional[int]]:
-    """Apply one item of a batch file to the JSON text *content*.
+def _apply_batch_item(
+    index: int, item: Any, content: str, location: str, repo_root: Optional[str] = None,
+) -> tuple[str, str, str, Optional[int]]:
+    """Apply one item of a batch file to the JSON text *content* of the file *location*.
 
-    Returns ``(verb, path, new_content, match count)`` (the count is None for an insert).  Raises ``JsonUtilsError("batch item <i> (<op> <path>): <reason>")`` for a
+    An ``insert`` into a target the file does not hold yet creates the array when the schema of the file declares one
+    there, and is refused in the words of ``json insert`` otherwise (``_creates_declared_array``).  Returns ``(verb, path, new_content, match count)`` (the count is None for an insert).  Raises ``JsonUtilsError("batch item <i> (<op> <path>): <reason>")`` for a
     malformed item, a selector that matches nothing or a failing jq filter.
     """
     op = item.get("op") if isinstance(item, dict) else None
@@ -898,7 +906,8 @@ def _apply_batch_item(index: int, item: Any, content: str, location: str) -> tup
                 content, path, location, lambda: patch_text(content, path, value, True), existing_only=False,
             )
         else:
-            new_content, count = insert_text(content, path, value, True), None
+            create = _creates_declared_array(location, content, path, repo_root)
+            new_content, count = insert_text(content, path, value, True, create=create), None
         return _BATCH_VERBS[op], path, new_content, count
     except JsonUtilsError as error:
         raise JsonUtilsError(f"{label}: {error}") from error
@@ -935,7 +944,7 @@ def json_patch_batch(
     counts: list[tuple[str, Optional[int]]] = []
     for index, item in enumerate(ops):
         before = running
-        verb, path, running, count = _apply_batch_item(index, item, before, file_path)
+        verb, path, running, count = _apply_batch_item(index, item, before, file_path, repo_root)
         counts.append((path, count))
         if dry_run and not show_file and index < _SUMMARY_MAX_MATCHES:
             new = None if verb == "delete" else (item["value"],)
@@ -984,6 +993,10 @@ def json_insert(
     array-valued fields in a single shot (e.g. the ``command_prefixes.json``
     first-use path).  If the file already exists, ``create_schema`` is a no-op
     (the normal path applies; WS1 validation then enforces the existing schema).
+
+    A target the file does not hold yet (absent, so ``null``) becomes ``[value]`` when the schema of the file declares
+    an array there (``_creates_declared_array``), as ``json insert --id`` does; any other absent target is refused in
+    words that say the schema declares no array there.
     """
     # --- ORDERING IS LOAD-BEARING ---
     # ``_check_file`` is normally the first statement and raises ``File not found``
@@ -1001,7 +1014,8 @@ def json_insert(
         with open(file_path, 'r', encoding='utf-8') as f:
             content = f.read()
 
-    new_content = insert_text(content, path_selector, value, is_json, create=using_seed)
+    create = using_seed or _creates_declared_array(file_path, content, path_selector, repo_root)
+    new_content = insert_text(content, path_selector, value, is_json, create=create)
 
     if validate:
         eff_root = resolve_effective_toolkit_root(repo_root)
@@ -1021,6 +1035,38 @@ def json_insert(
     if using_seed:
         return f"Created and inserted into {path_selector} in {file_path}"
     return f"Inserted into {path_selector} in {file_path}"
+
+
+_TARGET_TYPES = '[({sel}) | type]'
+
+
+def _creates_declared_array(file_path: str, content: str, path_selector: str, repo_root: Optional[str]) -> bool:
+    """Whether the insert at *path_selector* into *file_path* (its text *content*) creates the array it inserts into.
+
+    Decided from the file and its schema before the insert runs: when no target is absent (``null``) nothing is
+    created and the insert goes on as it always did; when one is, the schema of the file must declare an array at
+    *path_selector* (``json_schema_discovery``), else the insert is refused (``JsonUtilsError``) in words that say so.
+    A selector whose targets cannot be read is left to the insert, which reports it.
+    """
+    _require_valid_filter(path_selector)
+    try:
+        types = json.loads(run_jq([_TARGET_TYPES.format(sel=path_selector)], input_data=content, timeout=10))
+    except (JsonUtilsError, ValueError):
+        return False
+    if not isinstance(types, list) or "null" not in types:
+        return False
+    if not _count_targets(content, path_selector, existing_only=False):
+        return False  # a path through an index past the end of an array is no place: jq would pad the array with nulls
+    try:
+        found = json.loads(json_schema_discovery(file_path, path_selector, repo_root) or "{}")
+    except (JsonUtilsError, ValueError):
+        found = {}
+    if isinstance(found, dict) and "error" not in found and found.get("type") == "array":
+        return True
+    raise JsonUtilsError(
+        f"{path_selector} is not in {file_path} and the schema of the file does not declare {path_selector} as an array, "
+        f"so there is nothing to insert into; set the field with `specdev json patch {file_path} {path_selector} <value>`"
+    )
 
 
 def json_delete(

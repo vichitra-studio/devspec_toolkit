@@ -392,13 +392,14 @@ def test_in_a_walk_of_the_folder_the_data_file_of_a_refused_schema_is_no_finding
 
 
 def test_the_integrity_finding_of_an_extension_file_names_the_folder_and_belongs_to_step_13(spec: Path) -> None:
-    """The second of the two E520 of a file whose schema is not loaded: ``UNRESOLVED_INPUT`` of canonical integrity."""
+    """The E520 of canonical integrity alone for a file whose schema is not loaded: in the words of schema validation (DEVSPEC-344)."""
     data_file = spec / "extensions" / DATA_NAME
     assert validate_canonical_integrity_file(str(ROOT), str(data_file), spec_root=str(spec), project_canon_dir=CANON) == []
     assert validate_canonical_integrity_file(str(ROOT), str(data_file), project_canon_dir=CANON) == []
     (spec / "extensions" / SCHEMA_NAME).unlink()
     errors = validate_canonical_integrity_file(str(ROOT), str(data_file), spec_root=str(spec), project_canon_dir=CANON)
-    _one(errors, "E520", "UNRESOLVED_INPUT", f"schema_not_found uri={URI}", f"{SCHEMA_PLACE} in the spec folder")
+    _one(errors, "E520", f"{DATA_PLACE}: schema_not_found uri={URI}", f"{SCHEMA_PLACE} in the spec folder")
+    assert "UNRESOLVED_INPUT" not in errors[0].message and errors[0].file == DATA_PLACE
     assert errors[0].owner == "step:13"
 
 
@@ -407,7 +408,7 @@ def test_the_integrity_finding_of_any_other_file_keeps_its_owner(tmp_path: Path)
     other.parent.mkdir()
     other.write_text(json.dumps({"$schema": "vc:no-such-schema"}), encoding="utf-8")
     errors = validate_canonical_integrity_file(str(ROOT), str(other), spec_root=str(tmp_path / "spec"))
-    _one(errors, "E520", "UNRESOLVED_INPUT", "schema_not_found uri=vc:no-such-schema")
+    _one(errors, "E520", "04_fr_list.json: schema_not_found uri=vc:no-such-schema")
     assert errors[0].owner is None and "extensions/" not in errors[0].message
 
 
@@ -582,29 +583,34 @@ def test_a_folder_command_on_the_extensions_folder_works_on_the_spec_folder_it_i
         assert refused, (layer, errors)
         for error in refused:
             _is_told_the_way_out(error)
-    assert len([error for error in told["validate_dir"] if error.code == "E520"]) == 2  # schema validation and integrity, as for any Y1 file
+    assert len([error for error in told["validate_dir"] if error.code == "E520"]) == 1  # schema validation says it, once (DEVSPEC-344)
 
 
 def test_the_e210_text_of_an_extension_file_names_the_spec_folder_and_that_of_a_step_file_is_unchanged(tmp_path: Path) -> None:
-    """S1: the command of the text works as written: its folder is the spec folder, never ``<spec>/extensions``."""
+    """S1: the command of the text works as written: its folder is the spec folder, never ``<spec>/extensions``.
+
+    DEVSPEC-336: a file is named relative to the spec folder, and the command names the spec folder as it is run from
+    the host root (here no repository: the folder that holds the spec folder), whatever file the finding is of.
+    """
     host = _host_spec(tmp_path)
     canon = str(host / "canon")
     for place in (DATA_PLACE, "04_fr_list.json"):
         _edit(host / place, lambda document: document.update(canonical_refs_used=[]))
-    spec_folder = os.path.relpath(host, ROOT)  # the folder form names its files from the toolkit's folder
+    spec_folder = host.name  # the spec folder as a person names it from the folder that holds it
+    # the toolkit lies outside this host: the command names it by its path (the lead's ruling on DEVSPEC-336)
     errors = validate_canonical_integrity(str(ROOT), str(host), project_canon_dir=canon)
     drift = {error.file: error.message for error in errors if error.code == "E210" and "canonical_refs_used_missing" in error.message}
-    assert set(drift) == {f"{spec_folder}/{DATA_PLACE}", f"{spec_folder}/04_fr_list.json"}, drift
+    assert set(drift) == {DATA_PLACE, "04_fr_list.json"}, drift
     for text in drift.values():
-        assert f"canonical-autofix {spec_folder} --write" in text, text
+        assert f"canonical-autofix {spec_folder} --repo-root {ROOT} --write" in text, text
     for flags in ({}, {"spec_root": str(host)}):  # the file alone: by its path, and with the spec folder known
         alone = validate_canonical_integrity_file(str(ROOT), str(host / DATA_PLACE), project_canon_dir=canon, **flags)
-        assert [f"canonical-autofix {host} --write" in error.message for error in alone if error.code == "E210"] == [True], _found(alone)
-    stray = host / "common" / "extensions" / "x.json"  # no file of the extensions folder: the text keeps the folder of the file
+        assert [f"canonical-autofix {spec_folder} --repo-root {ROOT} --write" in error.message for error in alone if error.code == "E210"] == [True], _found(alone)
+    stray = host / "common" / "extensions" / "x.json"  # no file of the extensions folder: the text names the spec folder all the same
     stray.parent.mkdir()
     shutil.copy(host / "04_fr_list.json", stray)
     errors = validate_canonical_integrity(str(ROOT), str(host), project_canon_dir=canon)
-    assert [f"canonical-autofix {spec_folder}/common/extensions --write" in error.message for error in _about(errors, "common/extensions/x.json") if error.code == "E210"] == [True]
+    assert [f"canonical-autofix {spec_folder} --repo-root {ROOT} --write" in error.message for error in _about(errors, "common/extensions/x.json") if error.code == "E210"] == [True]
 
 
 def test_the_plain_example_in_a_folder_called_extensions_is_the_spec_folder_whatever_lies_above_it(tmp_path: Path) -> None:
@@ -728,7 +734,8 @@ def _is_the_y1_finding(error: Any, path: Path, uri: str = URI) -> None:
     """E520 that names the file, the URI found and the place of the data file of that URI, and sends nobody to the toolkit."""
     assert isinstance(error, SpecError) and error.code == "E520", error
     text = error.message
-    assert f"{path.parent.name}/{path.name}" in text and uri in text and DATA_PLACE in text, text
+    # The file by its name: schema validation by its path, canonical integrity relative to its spec folder (DEVSPEC-336).
+    assert path.name in text and "../" not in text and uri in text and DATA_PLACE in text, text
     assert not any(word in text for word in SHAPE_WORDS), text
     assert "tools/schema_registry.json" not in text and "--repo-root" not in text and "write that file" not in text.lower(), text
 
@@ -1021,7 +1028,7 @@ def test_validate_dir_on_the_extensions_folder_gives_what_the_spec_folder_it_is_
     assert own(tmp_path / "to_the_folder", **named) == on_folder  # S2: the folder walked is the extensions folder however it is reached
     assert own(host / "extensions") == []
     alone = _about_the_data_file(validate_dir(str(ROOT), str(host / "extensions"), project_canon_dir=canon))
-    assert len(alone) == 2, _found(alone)
+    assert len(alone) == 1, _found(alone)  # said by schema validation, once (DEVSPEC-344)
     for error in alone:
         _is_told_the_way_out(error)
 

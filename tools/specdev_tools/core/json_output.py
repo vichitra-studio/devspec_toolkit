@@ -11,6 +11,7 @@ Usage::
 from __future__ import annotations
 
 import json
+import shlex
 from typing import Any
 
 from .errors import SpecError
@@ -25,6 +26,11 @@ def _make_remediation(err: SpecError) -> dict[str, Any] | None:
     if err.subcode == "UNKNOWN_CANONICAL_ID":
         cid = err.value or "<canonical-id>"
         file_ref = f'"{err.file}"' if err.file else "<spec-file>"
+        roots = " --repo-root ./devspec_toolkit --git-root ."
+        if err.host_roots is not None and err.file:  # the file and the toolkit as named from the host root (canonical integrity)
+            spec_folder, toolkit = err.host_roots
+            file_ref = shlex.quote(f"{spec_folder}/{err.file}" if spec_folder not in ("", ".") else err.file)
+            roots = f" --repo-root {shlex.quote(toolkit)} --git-root ."
         return {
             "guide_code": "E110-UNKNOWN_CANONICAL_ID",
             "parameters": {
@@ -33,8 +39,7 @@ def _make_remediation(err: SpecError) -> dict[str, Any] | None:
                     {
                         "kind": "canon_accept",
                         "command": (
-                            f"specdev canon-accept --from {file_ref}"
-                            " --repo-root ./devspec_toolkit --git-root ."
+                            f"specdev canon-accept --from {file_ref}{roots}"
                             " --namespace cn:project: --owner product"
                         ),
                         "rationale": (

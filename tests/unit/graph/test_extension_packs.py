@@ -755,7 +755,11 @@ def test_a_refined_index_of_a_table_that_is_refined_too_is_listed_with_the_table
     assert TABLE in rows, rows  # the table is refined itself: a row of its own
     assert INDEX not in rows
     pack = build_pack(graph, recipe_table, role, TABLE_ITEM if role == "16b" else _start(graph, role))
-    assert {entry.id: entry.holder for rows in pack.sections.values() for entry in rows if entry.holder} == {INDEX: TABLE}  # no node of a kind of the toolkit names a holder
+    holders = {entry.id: entry.holder for rows in pack.sections.values() for entry in rows if entry.holder}
+    assert {node_id: holder for node_id, holder in holders.items() if graph.decls[graph.by_id[node_id].kind].host} == {INDEX: TABLE}
+    for rows in pack.sections.values():  # a node of a kind of the toolkit names only a container of its section (DEVSPEC-343)
+        containers = {entry.id for entry in rows if entry.container}
+        assert all(entry.holder in containers for entry in rows if entry.holder and entry.id != INDEX), rows
 
 
 @pytest.mark.parametrize("role", ROLES)

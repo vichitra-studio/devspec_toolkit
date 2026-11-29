@@ -6,8 +6,13 @@ A verifier ``V`` of a criterion covers an obligation ``O`` when ``V`` names ``O`
 rule ``O`` itself (an enforcer covers the rule it enforces).  A node that lists ``mitigated_by`` (a threat, an edge
 case) is proven through its mitigations: ``V`` also covers it when ``V`` is one of them or covers one.
 Criteria of closed milestones are history and are skipped.
+
+``can_prove`` is that predicate on a graph alone: the close gate, ``status --milestone`` and the release gate read it
+too (``proof.proof``), so a task criterion is proven by the verifiers this check accepts for each node it refines.
 """
 from __future__ import annotations
+
+from collections.abc import Collection
 
 from specdev_tools.core.errors import SpecError, link_target
 from specdev_tools.graph.host_kinds import NAMED_IN_LINK, declaring_schema, verifier_naming
@@ -28,32 +33,36 @@ def _ancestors(graph: Graph, node: Node) -> set[str]:
     return found
 
 
-def _named_by(ctx: GraphCheckContext, verifier: Node) -> set[str]:
-    return set(link_targets(ctx.graph, verifier, VERIFIES)) | {ctx.graph.canonical_id(name) for name in ctx.extra_verifiers(verifier)}
-
-
 def mitigations(graph: Graph, node: Node) -> list[Node]:
     """The nodes *node* lists in ``mitigated_by``, in link order; empty for a kind without the field."""
     return [graph.by_id[target] for target in link_targets(graph, node, MITIGATED_BY) if target in graph.by_id]
 
 
-def _covers_directly(ctx: GraphCheckContext, verifier: Node, obligation: Node) -> bool:
+def _covers_directly(graph: Graph, verifier: Node, obligation: Node, extra: Collection[str]) -> bool:
     if verifier.kind == RULE:
         return verifier.id == obligation.id
-    if verifier.kind == JOB and obligation.id in link_targets(ctx.graph, verifier, REALISES):
+    if verifier.kind == JOB and obligation.id in link_targets(graph, verifier, REALISES):
         return True
-    if verifier.id in link_targets(ctx.graph, obligation, VERIFIED_BY):
+    if verifier.id in link_targets(graph, obligation, VERIFIED_BY):
         return True
-    named = _named_by(ctx, verifier)
-    related = contained(ctx.graph, obligation.id) | _ancestors(ctx.graph, obligation)
+    named = set(link_targets(graph, verifier, VERIFIES)) | {graph.canonical_id(name) for name in extra}
+    related = contained(graph, obligation.id) | _ancestors(graph, obligation)
     return bool(named & related)
 
 
-def covers(ctx: GraphCheckContext, verifier: Node, obligation: Node) -> bool:
-    """Whether *verifier* covers *obligation*: it is the rule *obligation* itself, it is a job that realises it, *obligation* lists it in its own ``verified_by``, or what it verifies is the obligation, a container of it or something it contains; for an obligation with ``mitigated_by``, it is one of the mitigations or covers one (a threat is covered when ANY ONE of them is)."""
-    if _covers_directly(ctx, verifier, obligation):
+def can_prove(graph: Graph, verifier: Node, obligation: Node, extra: Collection[str] = ()) -> bool:
+    """Whether *verifier* can prove *obligation*: it is the rule *obligation* itself, it is a job that realises it, *obligation* lists it in its own ``verified_by``, or what it verifies (with the ids *extra*) is the obligation, a container of it or something it contains; for an obligation with ``mitigated_by``, it is one of the mitigations or can prove one (a threat is covered when ANY ONE of them is).
+
+    The one predicate of E745 and of the proof of a task criterion (``proof.proof``).
+    """
+    if _covers_directly(graph, verifier, obligation, extra):
         return True
-    return any(verifier.id == mitigation.id or _covers_directly(ctx, verifier, mitigation) for mitigation in mitigations(ctx.graph, obligation))
+    return any(verifier.id == mitigation.id or _covers_directly(graph, verifier, mitigation, extra) for mitigation in mitigations(graph, obligation))
+
+
+def covers(ctx: GraphCheckContext, verifier: Node, obligation: Node) -> bool:
+    """``can_prove`` on the graph of *ctx*, with the ids the ``extra_verifiers`` seam gives *verifier*."""
+    return can_prove(ctx.graph, verifier, obligation, ctx.extra_verifiers(verifier))
 
 
 def covering_verifiers(ctx: GraphCheckContext, criterion: Node, obligation: Node) -> list[Node]:

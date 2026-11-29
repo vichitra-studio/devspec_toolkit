@@ -1,0 +1,967 @@
+{
+ "16a": {
+  "json": {
+   "role": "16a",
+   "start": {
+    "id": "task-implement-password-reset-confirm",
+    "kind": "task",
+    "step": "14",
+    "label": "Implement the confirm endpoint that redeems a reset token and sets the new password.",
+    "via": ""
+   },
+   "sections": {
+    "core criteria": [
+     {
+      "id": "ms-account-recovery",
+      "kind": "roadmap-milestone",
+      "step": "14",
+      "label": "Account Recovery",
+      "via": "parent of task-implement-password-reset-confirm"
+     },
+     {
+      "id": "tc-confirm-expired-token",
+      "kind": "task-criterion",
+      "step": "14",
+      "label": "POST /v1/password-resets/{token} with a token issued 31 minutes earlier returns HTTP 410 with error token-expired and le",
+      "via": "child of task-implement-password-reset-confirm"
+     },
+     {
+      "id": "tc-confirm-reused-token",
+      "kind": "task-criterion",
+      "step": "14",
+      "label": "A second redemption of a token that already changed the password returns HTTP 410, even within 30 minutes.",
+      "via": "child of task-implement-password-reset-confirm"
+     }
+    ],
+    "obligations": [
+     {
+      "id": "ac-password-reset-1",
+      "kind": "criterion",
+      "step": "04",
+      "label": "Given a registered member who forgot their password, when a reset is requested, then a single-use link is emailed to the",
+      "via": "refines out tc-confirm-expired-token"
+     },
+     {
+      "id": "ac-password-reset-2",
+      "kind": "criterion",
+      "step": "04",
+      "label": "Given a reset token issued less than 30 minutes ago and not yet used, when a new password is submitted with it, then the",
+      "via": "refines out tc-confirm-expired-token"
+     },
+     {
+      "id": "ac-password-reset-3",
+      "kind": "criterion",
+      "step": "04",
+      "label": "Given a reset token that has expired or was already used, when a new password is submitted with it, then the request is ",
+      "via": "refines out tc-confirm-expired-token"
+     },
+     {
+      "id": "fr-password-reset",
+      "kind": "fr",
+      "step": "04",
+      "label": "The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account",
+      "via": "parent of ac-password-reset-1"
+     },
+     {
+      "id": "inv-reset-token-single-use",
+      "kind": "invariant",
+      "step": "06",
+      "label": "The system ensures that a reset token changes a password at most once.",
+      "via": "refines out tc-confirm-reused-token"
+     }
+    ],
+    "APIs and errors": [
+     {
+      "id": "api-password-reset-confirm",
+      "kind": "api",
+      "step": "05",
+      "label": "Confirm Password Reset",
+      "via": "derives_from in fr-password-reset"
+     },
+     {
+      "id": "err-password-reset-confirm-token-expired",
+      "kind": "api-error",
+      "step": "05",
+      "label": "",
+      "via": "derives_from in ac-password-reset-3"
+     }
+    ],
+    "lineage": [
+     {
+      "id": "con-staged-delivery",
+      "kind": "constraint",
+      "step": "00",
+      "label": "Every change goes through dev, CI and staging before production.",
+      "via": "derives_from out ci"
+     },
+     {
+      "id": "need-fewer-reset-tickets",
+      "kind": "need",
+      "step": "00",
+      "label": "Fewer password-reset tickets",
+      "via": "derives_from out scope-password-reset"
+     },
+     {
+      "id": "risk-reset-link-takeover",
+      "kind": "risk",
+      "step": "00",
+      "label": "Reset links could be replayed or guessed to take over accounts.",
+      "via": "derives_from out threat-reset-token-replay"
+     },
+     {
+      "id": "scope-password-reset",
+      "kind": "scope-item",
+      "step": "00",
+      "label": "A registered member can reset a forgotten password through an emailed single-use link.",
+      "via": "derives_from out cap-account-recovery"
+     },
+     {
+      "id": "seg-registered-member",
+      "kind": "segment",
+      "step": "00",
+      "label": "People with an account and a verified email address.",
+      "via": "derives_from out cap-account-recovery"
+     },
+     {
+      "id": "sh-support-lead",
+      "kind": "stakeholder",
+      "step": "00",
+      "label": "",
+      "via": "parent of need-fewer-reset-tickets"
+     },
+     {
+      "id": "cap-account-recovery",
+      "kind": "capability",
+      "step": "01",
+      "label": "A registered member can regain access to their account without contacting support.",
+      "via": "derives_from out fr-password-reset"
+     },
+     {
+      "id": "fr-password-reset",
+      "kind": "fr",
+      "step": "04",
+      "label": "The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account",
+      "via": "derives_from out api-password-reset-confirm"
+     }
+    ],
+    "assumptions": [
+     {
+      "id": "asm-member-controls-email",
+      "kind": "assumption",
+      "step": "00",
+      "label": "A member's email account is under the member's control.",
+      "via": "assumes out cap-account-recovery"
+     }
+    ],
+    "needs": [
+     {
+      "id": "need-fewer-reset-tickets",
+      "kind": "need",
+      "step": "00",
+      "label": "Fewer password-reset tickets",
+      "via": "start set"
+     }
+    ],
+    "constraints": [
+     {
+      "id": "inv-reset-token-single-use",
+      "kind": "invariant",
+      "step": "06",
+      "label": "The system ensures that a reset token changes a password at most once.",
+      "via": "constrains in fr-password-reset"
+     },
+     {
+      "id": "nfr-latency-reset-email",
+      "kind": "nfr",
+      "step": "07",
+      "label": "",
+      "via": "constrains in fr-password-reset"
+     }
+    ],
+    "threats": [
+     {
+      "id": "ec-token-at-expiry-second",
+      "kind": "edge-case",
+      "step": "11",
+      "label": "A token redeemed in the second it expires.",
+      "via": "threatens in api-password-reset-confirm"
+     },
+     {
+      "id": "threat-reset-token-replay",
+      "kind": "threat",
+      "step": "11",
+      "label": "An attacker who obtains a used or expired reset link replays it to set the account password.",
+      "via": "threatens in api-password-reset-confirm"
+     }
+    ],
+    "delivery": [
+     {
+      "id": "conn-identity-to-mailrelay",
+      "kind": "connection",
+      "step": "02",
+      "label": "",
+      "via": "derives_from in identity-service"
+     },
+     {
+      "id": "identity-service",
+      "kind": "component",
+      "step": "02",
+      "label": "",
+      "via": "provided_by out api-password-reset-confirm"
+     },
+     {
+      "id": "ci",
+      "kind": "environment",
+      "step": "02a",
+      "label": "",
+      "via": "realises out job-contract-tests"
+     },
+     {
+      "id": "contract-tests",
+      "kind": "gate",
+      "step": "02a",
+      "label": "",
+      "via": "derives_from in identity-service"
+     },
+     {
+      "id": "secret-mailrelay-api-key",
+      "kind": "secret",
+      "step": "02a",
+      "label": "MAILRELAY_API_KEY",
+      "via": "derives_from in conn-identity-to-mailrelay"
+     },
+     {
+      "id": "secret-reset-token-signing-key",
+      "kind": "secret",
+      "step": "02a",
+      "label": "RESET_TOKEN_SIGNING_KEY",
+      "via": "derives_from in identity-service"
+     },
+     {
+      "id": "job-contract-tests",
+      "kind": "job",
+      "step": "12",
+      "label": "Contract Tests",
+      "via": "realises in contract-tests"
+     },
+     {
+      "id": "scaffold-password-reset-confirm",
+      "kind": "scaffold-row",
+      "step": "15",
+      "label": "",
+      "via": "realises in api-password-reset-confirm"
+     }
+    ],
+    "dependencies": [],
+    "third parties": [
+     {
+      "id": "tp-argon2",
+      "kind": "third-party",
+      "step": "02",
+      "label": "argon2 (npm package) 0.41.1",
+      "via": "relies_on out api-password-reset-confirm",
+      "pin": "0.41.1"
+     },
+     {
+      "id": "tp-mailrelay",
+      "kind": "third-party",
+      "step": "02",
+      "label": "MailRelay transactional email API api-v3",
+      "via": "relies_on out nfr-latency-reset-email",
+      "pin": "api-v3"
+     }
+    ],
+    "verifiers": [
+     {
+      "id": "fix-password-reset-expired-token",
+      "kind": "fixture",
+      "step": "08",
+      "label": "The confirm endpoint rejects a token issued 31 minutes earlier and leaves the password unchanged.",
+      "via": "verified_by out tc-confirm-expired-token"
+     },
+     {
+      "id": "fix-password-reset-reused-token",
+      "kind": "fixture",
+      "step": "08",
+      "label": "The confirm endpoint rejects a token that already changed a password, even within 30 minutes.",
+      "via": "verified_by out tc-confirm-reused-token"
+     },
+     {
+      "id": "ver-password-reset-expired-token",
+      "kind": "verification-record",
+      "step": null,
+      "label": "",
+      "via": "verifies in fix-password-reset-expired-token"
+     }
+    ],
+    "universal": [
+     {
+      "id": "term-reset-token",
+      "kind": "term",
+      "step": "03",
+      "label": "",
+      "via": "term named in the pack"
+     },
+     {
+      "id": "rule-contract-tests-on-every-pr",
+      "kind": "rule",
+      "step": "10",
+      "label": "Every pull request runs the contract test suite before merge.",
+      "via": "whole kind"
+     },
+     {
+      "id": "rule-security-review-of-token-handling",
+      "kind": "rule",
+      "step": "10",
+      "label": "A person reviews every change to reset-token handling before release.",
+      "via": "whole kind"
+     },
+     {
+      "id": "rule-spec-check-on-every-pr",
+      "kind": "rule",
+      "step": "10",
+      "label": "Every pull request passes the spec merge check.",
+      "via": "whole kind"
+     },
+     {
+      "id": "15_scaffold.json",
+      "kind": "pointer",
+      "step": null,
+      "label": ".interface_map",
+      "via": "pointer"
+     }
+    ]
+   },
+   "counts": {
+    "nodes": 38,
+    "sections": {
+     "core criteria": 3,
+     "obligations": 5,
+     "APIs and errors": 2,
+     "lineage": 8,
+     "assumptions": 1,
+     "needs": 1,
+     "constraints": 2,
+     "threats": 2,
+     "delivery": 8,
+     "dependencies": 0,
+     "third parties": 2,
+     "verifiers": 3,
+     "universal": 5
+    }
+   },
+   "ambiguity_report": []
+  },
+  "expand": "pack 16a for task-implement-password-reset-confirm (task, step 14)\ncore criteria\n  ms-account-recovery (parent of task-implement-password-reset-confirm)\n    {\n      \"milestone_id\": \"ms-account-recovery\",\n      \"name\": \"Account Recovery\",\n      \"target_date\": \"2026-12-15\",\n      \"user_story\": \"As a registered member, I want to reset a forgotten password so that I can get back in without support.\",\n      \"tasks\": [\n        \"task-implement-password-reset-confirm\"\n      ]\n    }\n  tc-confirm-expired-token\n    {\n      \"criterion_id\": \"tc-confirm-expired-token\",\n      \"text\": \"POST /v1/password-resets/{token} with a token issued 31 minutes earlier returns HTTP 410 with error token-expired and leaves the password hash unchanged.\",\n      \"refines\": [\n        \"ac-password-reset-1\",\n        \"ac-password-reset-2\",\n        \"ac-password-reset-3\"\n      ],\n      \"verified_by\": [\n        \"fix-password-reset-expired-token\"\n      ]\n    }\n  tc-confirm-reused-token\n    {\n      \"criterion_id\": \"tc-confirm-reused-token\",\n      \"text\": \"A second redemption of a token that already changed the password returns HTTP 410, even within 30 minutes.\",\n      \"refines\": [\n        \"inv-reset-token-single-use\"\n      ],\n      \"verified_by\": [\n        \"fix-password-reset-reused-token\"\n      ]\n    }\nobligations\n  ac-password-reset-1\n    {\n      \"criterion_id\": \"ac-password-reset-1\",\n      \"scope\": \"in\",\n      \"text\": \"Given a registered member who forgot their password, when a reset is requested, then a single-use link is emailed to the account address.\"\n    }\n  ac-password-reset-2\n    {\n      \"criterion_id\": \"ac-password-reset-2\",\n      \"scope\": \"in\",\n      \"text\": \"Given a reset token issued less than 30 minutes ago and not yet used, when a new password is submitted with it, then the password is changed and the token is spent.\"\n    }\n  ac-password-reset-3\n    {\n      \"criterion_id\": \"ac-password-reset-3\",\n      \"scope\": \"in\",\n      \"text\": \"Given a reset token that has expired or was already used, when a new password is submitted with it, then the request is rejected and the stored password is unchanged.\"\n    }\n  fr-password-reset (parent of ac-password-reset-1)\n    {\n      \"fr_id\": \"fr-password-reset\",\n      \"priority\": \"must-have\",\n      \"scope\": \"in\",\n      \"statement\": \"The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account address, which expires 30 minutes after it is issued.\",\n      \"acceptance_criteria\": [\n        \"ac-password-reset-1\",\n        \"ac-password-reset-2\",\n        \"ac-password-reset-3\"\n      ],\n      \"derives_from\": [\n        \"cap-account-recovery\"\n      ],\n      \"capability_ref\": {\n        \"id\": \"cn:project:capability:account-recovery\",\n        \"kind\": \"capability\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  inv-reset-token-single-use\n    {\n      \"inv_id\": \"inv-reset-token-single-use\",\n      \"language\": \"text\",\n      \"severity\": \"error\",\n      \"enforcement_point\": \"service\",\n      \"description\": \"The system ensures that a reset token changes a password at most once.\",\n      \"expression\": \"redeem(token) succeeds only if token.used_at == null; a successful redeem sets token.used_at\",\n      \"constrains\": [\n        \"fr-password-reset\",\n        \"api-password-reset-confirm\",\n        \"identity-service\",\n        \"err-password-reset-confirm-token-expired\"\n      ],\n      \"policy_ref\": {\n        \"id\": \"cn:core:policy:spec-first\",\n        \"kind\": \"policy\",\n        \"version\": \"1.0.0\"\n      }\n    }\nAPIs and errors\n  api-password-reset-confirm\n    {\n      \"api_id\": \"api-password-reset-confirm\",\n      \"name\": \"Confirm Password Reset\",\n      \"version\": \"v1\",\n      \"protocol\": \"http\",\n      \"path\": \"/v1/password-resets/{token}\",\n      \"method\": \"POST\",\n      \"owner\": \"api\",\n      \"security\": \"none\",\n      \"errors\": [\n        \"err-password-reset-confirm-token-expired\"\n      ],\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"fr-password-reset\"\n      ],\n      \"provided_by\": [\n        \"identity-service\"\n      ],\n      \"relies_on\": [\n        \"tp-argon2\"\n      ],\n      \"interface_ref\": {\n        \"id\": \"cn:project:interface:password-reset\",\n        \"kind\": \"interface\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  err-password-reset-confirm-token-expired\n    {\n      \"error_id\": \"err-password-reset-confirm-token-expired\",\n      \"code\": \"token-expired\",\n      \"severity\": \"error\",\n      \"message\": \"The reset token has expired or was already used.\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"ac-password-reset-3\"\n      ],\n      \"protocol_status\": 410\n    }\nlineage\n  con-staged-delivery\n    {\n      \"constraint_id\": \"con-staged-delivery\",\n      \"scope\": \"in\",\n      \"text\": \"Every change goes through dev, CI and staging before production.\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\n  need-fewer-reset-tickets\n    {\n      \"need_id\": \"need-fewer-reset-tickets\",\n      \"text\": \"Fewer password-reset tickets\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\n  risk-reset-link-takeover\n    {\n      \"risk_id\": \"risk-reset-link-takeover\",\n      \"scope\": \"in\",\n      \"text\": \"Reset links could be replayed or guessed to take over accounts.\",\n      \"derives_from\": [\n        \"seed-accounts\",\n        \"asm-member-controls-email\"\n      ]\n    }\n  scope-password-reset\n    {\n      \"scope_id\": \"scope-password-reset\",\n      \"scope\": \"in\",\n      \"text\": \"A registered member can reset a forgotten password through an emailed single-use link.\",\n      \"derives_from\": [\n        \"seed-accounts\",\n        \"need-fewer-reset-tickets\"\n      ]\n    }\n  seg-registered-member\n    {\n      \"segment_id\": \"seg-registered-member\",\n      \"description\": \"People with an account and a verified email address.\",\n      \"jobs_to_be_done\": [\n        \"Get back into my account quickly\"\n      ],\n      \"pains\": [\n        \"Waiting a day for support\"\n      ],\n      \"gains\": [\n        \"Self-service recovery\"\n      ],\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\n  sh-support-lead (parent of need-fewer-reset-tickets)\n    {\n      \"stakeholder_id\": \"sh-support-lead\",\n      \"role\": \"Support lead\",\n      \"needs\": [\n        \"need-fewer-reset-tickets\"\n      ],\n      \"role_ref\": {\n        \"id\": \"cn:project:role:support-lead\",\n        \"kind\": \"role\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  cap-account-recovery\n    {\n      \"capability_id\": \"cap-account-recovery\",\n      \"verb\": \"recover\",\n      \"scope\": \"in\",\n      \"owner\": \"product\",\n      \"description\": \"A registered member can regain access to their account without contacting support.\",\n      \"derives_from\": [\n        \"scope-password-reset\",\n        \"seg-registered-member\"\n      ],\n      \"assumes\": [\n        \"asm-member-controls-email\"\n      ],\n      \"capability_ref\": {\n        \"id\": \"cn:project:capability:account-recovery\",\n        \"kind\": \"capability\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  fr-password-reset\n    {\n      \"fr_id\": \"fr-password-reset\",\n      \"priority\": \"must-have\",\n      \"scope\": \"in\",\n      \"statement\": \"The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account address, which expires 30 minutes after it is issued.\",\n      \"acceptance_criteria\": [\n        \"ac-password-reset-1\",\n        \"ac-password-reset-2\",\n        \"ac-password-reset-3\"\n      ],\n      \"derives_from\": [\n        \"cap-account-recovery\"\n      ],\n      \"capability_ref\": {\n        \"id\": \"cn:project:capability:account-recovery\",\n        \"kind\": \"capability\",\n        \"version\": \"1.0.0\"\n      }\n    }\nassumptions\n  asm-member-controls-email\n    {\n      \"assumption_id\": \"asm-member-controls-email\",\n      \"text\": \"A member's email account is under the member's control.\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\nneeds\n  need-fewer-reset-tickets\n    {\n      \"need_id\": \"need-fewer-reset-tickets\",\n      \"text\": \"Fewer password-reset tickets\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\nconstraints\n  inv-reset-token-single-use\n    {\n      \"inv_id\": \"inv-reset-token-single-use\",\n      \"language\": \"text\",\n      \"severity\": \"error\",\n      \"enforcement_point\": \"service\",\n      \"description\": \"The system ensures that a reset token changes a password at most once.\",\n      \"expression\": \"redeem(token) succeeds only if token.used_at == null; a successful redeem sets token.used_at\",\n      \"constrains\": [\n        \"fr-password-reset\",\n        \"api-password-reset-confirm\",\n        \"identity-service\",\n        \"err-password-reset-confirm-token-expired\"\n      ],\n      \"policy_ref\": {\n        \"id\": \"cn:core:policy:spec-first\",\n        \"kind\": \"policy\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  nfr-latency-reset-email\n    {\n      \"nfr_id\": \"nfr-latency-reset-email\",\n      \"category\": \"latency\",\n      \"metric\": \"reset email delivery time p95\",\n      \"target\": 60000,\n      \"unit\": \"ms\",\n      \"stage\": \"staging\",\n      \"owner\": \"ops\",\n      \"measurement_method\": \"Synthetic reset request every 15 minutes in staging; time to receipt in a test inbox.\",\n      \"constrains\": [\n        \"fr-password-reset\"\n      ],\n      \"derives_from\": [\n        \"metric-recovery-time\"\n      ],\n      \"relies_on\": [\n        \"tp-mailrelay\"\n      ],\n      \"metric_ref\": {\n        \"id\": \"cn:core:metric:p95-response-time\",\n        \"kind\": \"metric\",\n        \"version\": \"1.0.0\"\n      },\n      \"unit_ref\": {\n        \"id\": \"cn:core:unit:ms\",\n        \"kind\": \"unit\",\n        \"version\": \"1.0.0\"\n      },\n      \"environment_ref\": {\n        \"id\": \"cn:core:environment:staging\",\n        \"kind\": \"environment\",\n        \"version\": \"1.0.0\"\n      },\n      \"stage_ref\": {\n        \"id\": \"cn:core:stage:staging\",\n        \"kind\": \"stage\",\n        \"version\": \"1.0.0\"\n      }\n    }\nthreats\n  ec-token-at-expiry-second\n    {\n      \"id\": \"ec-token-at-expiry-second\",\n      \"scope\": \"in\",\n      \"description\": \"A token redeemed in the second it expires.\",\n      \"trigger\": \"Clock reaches issued_at + 30 min.\",\n      \"threatens\": [\n        \"api-password-reset-confirm\"\n      ],\n      \"mitigated_by\": [\n        \"ac-password-reset-3\",\n        \"fix-password-reset-expired-token\"\n      ]\n    }\n  threat-reset-token-replay\n    {\n      \"threat_id\": \"threat-reset-token-replay\",\n      \"category\": \"authn\",\n      \"severity\": \"high\",\n      \"description\": \"An attacker who obtains a used or expired reset link replays it to set the account password.\",\n      \"derives_from\": [\n        \"risk-reset-link-takeover\"\n      ],\n      \"threatens\": [\n        \"api-password-reset-confirm\"\n      ],\n      \"mitigated_by\": [\n        \"inv-reset-token-single-use\",\n        \"fix-password-reset-expired-token\"\n      ],\n      \"risk_category_ref\": {\n        \"id\": \"cn:core:risk_category:security\",\n        \"kind\": \"risk_category\",\n        \"version\": \"1.0.0\"\n      }\n    }\ndelivery\n  conn-identity-to-mailrelay\n    {\n      \"connection_id\": \"conn-identity-to-mailrelay\",\n      \"derives_from\": [\n        \"identity-service\"\n      ],\n      \"connects_to\": [\n        \"tp-mailrelay\"\n      ],\n      \"protocol\": \"http\",\n      \"trust_boundary\": \"partner\",\n      \"auth\": \"key\",\n      \"rate_limit\": {\n        \"rps\": 50,\n        \"burst\": 100,\n        \"window_s\": 60,\n        \"scope\": \"client\"\n      }\n    }\n  identity-service\n    {\n      \"component_id\": \"identity-service\",\n      \"type\": \"service\",\n      \"owner\": \"engineering\",\n      \"responsibilities\": [\n        \"Issues and redeems password reset tokens\",\n        \"Stores password hashes\",\n        \"Serves the password reset endpoints\"\n      ],\n      \"derives_from\": [\n        \"cap-account-recovery\"\n      ]\n    }\n  ci\n    {\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"con-staged-delivery\"\n      ]\n    }\n  contract-tests\n    {\n      \"gate_id\": \"contract-tests\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"identity-service\"\n      ]\n    }\n  secret-mailrelay-api-key\n    {\n      \"secret_id\": \"secret-mailrelay-api-key\",\n      \"name\": \"MAILRELAY_API_KEY\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"conn-identity-to-mailrelay\"\n      ]\n    }\n  secret-reset-token-signing-key\n    {\n      \"secret_id\": \"secret-reset-token-signing-key\",\n      \"name\": \"RESET_TOKEN_SIGNING_KEY\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"identity-service\"\n      ]\n    }\n  job-contract-tests\n    {\n      \"job_id\": \"job-contract-tests\",\n      \"name\": \"Contract Tests\",\n      \"steps\": [\n        {\n          \"name\": \"Run Contract Suite\",\n          \"command\": \"npm run test:contract\"\n        }\n      ],\n      \"environment_ref\": {\n        \"id\": \"cn:core:environment:ci\",\n        \"kind\": \"environment\",\n        \"version\": \"1.0.0\"\n      },\n      \"realises\": [\n        \"ci\",\n        \"contract-tests\",\n        \"rule-contract-tests-on-every-pr\"\n      ]\n    }\n  scaffold-password-reset-confirm\n    {\n      \"row_id\": \"scaffold-password-reset-confirm\",\n      \"realises\": [\n        \"api-password-reset-confirm\"\n      ],\n      \"path\": \"src/routes/password-resets/confirm.ts\"\n    }\ndependencies       none\nthird parties\n  tp-argon2 0.41.1\n    {\n      \"third_party_id\": \"tp-argon2\",\n      \"name\": \"argon2 (npm package)\",\n      \"pin\": \"0.41.1\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\n  tp-mailrelay api-v3\n    {\n      \"third_party_id\": \"tp-mailrelay\",\n      \"name\": \"MailRelay transactional email API\",\n      \"pin\": \"api-v3\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\nverifiers\n  fix-password-reset-expired-token\n    {\n      \"fixture_id\": \"fix-password-reset-expired-token\",\n      \"mode\": \"contract\",\n      \"description\": \"The confirm endpoint rejects a token issued 31 minutes earlier and leaves the password unchanged.\",\n      \"verifies\": [\n        \"ac-password-reset-3\",\n        \"api-password-reset-confirm\"\n      ],\n      \"input\": {\n        \"method\": \"POST\",\n        \"path\": \"/v1/password-resets/tok-fixture-expired\",\n        \"body\": {\n          \"new_password\": \"N3w-Passw0rd!\"\n        }\n      },\n      \"expected\": {\n        \"status\": 410,\n        \"body\": {\n          \"error\": \"token-expired\"\n        }\n      },\n      \"tag_ref\": {\n        \"id\": \"cn:core:tag:critical-path\",\n        \"kind\": \"tag\",\n        \"version\": \"1.0.0\"\n      },\n      \"expects\": [\n        \"err-password-reset-confirm-token-expired\"\n      ]\n    }\n  fix-password-reset-reused-token\n    {\n      \"fixture_id\": \"fix-password-reset-reused-token\",\n      \"mode\": \"contract\",\n      \"description\": \"The confirm endpoint rejects a token that already changed a password, even within 30 minutes.\",\n      \"verifies\": [\n        \"inv-reset-token-single-use\"\n      ],\n      \"input\": {\n        \"method\": \"POST\",\n        \"path\": \"/v1/password-resets/tok-fixture-used\",\n        \"body\": {\n          \"new_password\": \"N3w-Passw0rd!\"\n        }\n      },\n      \"expected\": {\n        \"status\": 410,\n        \"body\": {\n          \"error\": \"token-expired\"\n        }\n      },\n      \"tag_ref\": {\n        \"id\": \"cn:core:tag:critical-path\",\n        \"kind\": \"tag\",\n        \"version\": \"1.0.0\"\n      },\n      \"expects\": [\n        \"err-password-reset-confirm-token-expired\"\n      ]\n    }\n  ver-password-reset-expired-token\n    {\n      \"verification_id\": \"ver-password-reset-expired-token\",\n      \"verifies\": [\n        \"fix-password-reset-expired-token\"\n      ],\n      \"stage\": \"dev\",\n      \"commands\": [\n        \"npx vitest run tests/contract/password-reset-confirm.test.ts -t \\\"expired token\\\"\"\n      ],\n      \"output_guard\": \"expired token .*passed\"\n    }\nuniversal\n  term-reset-token\n    {\n      \"term_id\": \"term-reset-token\",\n      \"term\": \"reset token\",\n      \"definition\": \"A single-use secret, sent by email, that authorises one password change for one account until it expires.\",\n      \"term_ref\": {\n        \"id\": \"cn:project:term:reset-token\",\n        \"kind\": \"term\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  rule-contract-tests-on-every-pr\n    {\n      \"rule_id\": \"rule-contract-tests-on-every-pr\",\n      \"scope\": \"in\",\n      \"text\": \"Every pull request runs the contract test suite before merge.\",\n      \"derives_from\": [\n        \"contract-tests\"\n      ]\n    }\n  rule-security-review-of-token-handling\n    {\n      \"rule_id\": \"rule-security-review-of-token-handling\",\n      \"scope\": \"in\",\n      \"enforcer\": \"review\",\n      \"text\": \"A person reviews every change to reset-token handling before release.\",\n      \"derives_from\": [\n        \"risk-reset-link-takeover\"\n      ]\n    }\n  rule-spec-check-on-every-pr\n    {\n      \"rule_id\": \"rule-spec-check-on-every-pr\",\n      \"scope\": \"in\",\n      \"text\": \"Every pull request passes the spec merge check.\",\n      \"derives_from\": [\n        \"risk-reset-link-takeover\"\n      ],\n      \"cli_command\": \"spec-check\"\n    }\n  15_scaffold.json\n    (content not on the graph)\nambiguity report   none outside the pack"
+ },
+ "16b": {
+  "json": {
+   "role": "16b",
+   "start": {
+    "id": "PWRESET_CONFIRM_EXPIRED_01",
+    "kind": "plan-item",
+    "step": "16a",
+    "label": "The confirm handler returns 410 token-expired for a token older than 30 minutes.",
+    "via": ""
+   },
+   "sections": {
+    "core criteria": [
+     {
+      "id": "ms-account-recovery",
+      "kind": "roadmap-milestone",
+      "step": "14",
+      "label": "Account Recovery",
+      "via": "parent of task-implement-password-reset-confirm"
+     },
+     {
+      "id": "task-implement-password-reset-confirm",
+      "kind": "task",
+      "step": "14",
+      "label": "Implement the confirm endpoint that redeems a reset token and sets the new password.",
+      "via": "parent of tc-confirm-expired-token"
+     },
+     {
+      "id": "tc-confirm-expired-token",
+      "kind": "task-criterion",
+      "step": "14",
+      "label": "POST /v1/password-resets/{token} with a token issued 31 minutes earlier returns HTTP 410 with error token-expired and le",
+      "via": "realises out PWRESET_CONFIRM_EXPIRED_01"
+     }
+    ],
+    "obligations": [
+     {
+      "id": "ac-password-reset-1",
+      "kind": "criterion",
+      "step": "04",
+      "label": "Given a registered member who forgot their password, when a reset is requested, then a single-use link is emailed to the",
+      "via": "refines out tc-confirm-expired-token"
+     },
+     {
+      "id": "ac-password-reset-2",
+      "kind": "criterion",
+      "step": "04",
+      "label": "Given a reset token issued less than 30 minutes ago and not yet used, when a new password is submitted with it, then the",
+      "via": "refines out tc-confirm-expired-token"
+     },
+     {
+      "id": "ac-password-reset-3",
+      "kind": "criterion",
+      "step": "04",
+      "label": "Given a reset token that has expired or was already used, when a new password is submitted with it, then the request is ",
+      "via": "refines out tc-confirm-expired-token"
+     },
+     {
+      "id": "fr-password-reset",
+      "kind": "fr",
+      "step": "04",
+      "label": "The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account",
+      "via": "parent of ac-password-reset-1"
+     }
+    ],
+    "APIs and errors": [
+     {
+      "id": "api-password-reset-confirm",
+      "kind": "api",
+      "step": "05",
+      "label": "Confirm Password Reset",
+      "via": "derives_from in fr-password-reset"
+     },
+     {
+      "id": "err-password-reset-confirm-token-expired",
+      "kind": "api-error",
+      "step": "05",
+      "label": "",
+      "via": "derives_from in ac-password-reset-3"
+     }
+    ],
+    "lineage": [
+     {
+      "id": "scope-password-reset",
+      "kind": "scope-item",
+      "step": "00",
+      "label": "A registered member can reset a forgotten password through an emailed single-use link.",
+      "via": "derives_from out cap-account-recovery"
+     },
+     {
+      "id": "cap-account-recovery",
+      "kind": "capability",
+      "step": "01",
+      "label": "A registered member can regain access to their account without contacting support.",
+      "via": "derives_from out fr-password-reset"
+     },
+     {
+      "id": "fr-password-reset",
+      "kind": "fr",
+      "step": "04",
+      "label": "The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account",
+      "via": "start set"
+     }
+    ],
+    "assumptions": [
+     {
+      "id": "asm-member-controls-email",
+      "kind": "assumption",
+      "step": "00",
+      "label": "A member's email account is under the member's control.",
+      "via": "assumes out cap-account-recovery"
+     }
+    ],
+    "constraints": [
+     {
+      "id": "inv-reset-token-single-use",
+      "kind": "invariant",
+      "step": "06",
+      "label": "The system ensures that a reset token changes a password at most once.",
+      "via": "constrains in fr-password-reset"
+     },
+     {
+      "id": "nfr-latency-reset-email",
+      "kind": "nfr",
+      "step": "07",
+      "label": "",
+      "via": "constrains in fr-password-reset"
+     }
+    ],
+    "threats": [
+     {
+      "id": "ec-token-at-expiry-second",
+      "kind": "edge-case",
+      "step": "11",
+      "label": "A token redeemed in the second it expires.",
+      "via": "threatens in api-password-reset-confirm"
+     },
+     {
+      "id": "threat-reset-token-replay",
+      "kind": "threat",
+      "step": "11",
+      "label": "An attacker who obtains a used or expired reset link replays it to set the account password.",
+      "via": "threatens in api-password-reset-confirm"
+     }
+    ],
+    "delivery": [
+     {
+      "id": "conn-identity-to-mailrelay",
+      "kind": "connection",
+      "step": "02",
+      "label": "",
+      "via": "derives_from in identity-service"
+     },
+     {
+      "id": "ci",
+      "kind": "environment",
+      "step": "02a",
+      "label": "",
+      "via": "realises out job-contract-tests"
+     },
+     {
+      "id": "contract-tests",
+      "kind": "gate",
+      "step": "02a",
+      "label": "",
+      "via": "derives_from in identity-service"
+     },
+     {
+      "id": "secret-mailrelay-api-key",
+      "kind": "secret",
+      "step": "02a",
+      "label": "MAILRELAY_API_KEY",
+      "via": "derives_from in conn-identity-to-mailrelay"
+     },
+     {
+      "id": "secret-reset-token-signing-key",
+      "kind": "secret",
+      "step": "02a",
+      "label": "RESET_TOKEN_SIGNING_KEY",
+      "via": "derives_from in identity-service"
+     },
+     {
+      "id": "job-contract-tests",
+      "kind": "job",
+      "step": "12",
+      "label": "Contract Tests",
+      "via": "realises in contract-tests"
+     },
+     {
+      "id": "scaffold-password-reset-confirm",
+      "kind": "scaffold-row",
+      "step": "15",
+      "label": "",
+      "via": "realises in api-password-reset-confirm"
+     }
+    ],
+    "dependencies": [],
+    "third parties": [
+     {
+      "id": "tp-argon2",
+      "kind": "third-party",
+      "step": "02",
+      "label": "argon2 (npm package) 0.41.1",
+      "via": "relies_on out api-password-reset-confirm",
+      "pin": "0.41.1"
+     },
+     {
+      "id": "tp-mailrelay",
+      "kind": "third-party",
+      "step": "02",
+      "label": "MailRelay transactional email API api-v3",
+      "via": "relies_on out nfr-latency-reset-email",
+      "pin": "api-v3"
+     }
+    ],
+    "verifiers": [
+     {
+      "id": "fix-password-reset-expired-token",
+      "kind": "fixture",
+      "step": "08",
+      "label": "The confirm endpoint rejects a token issued 31 minutes earlier and leaves the password unchanged.",
+      "via": "verified_by out tc-confirm-expired-token"
+     },
+     {
+      "id": "ver-password-reset-expired-token",
+      "kind": "verification-record",
+      "step": null,
+      "label": "",
+      "via": "verifies in fix-password-reset-expired-token"
+     }
+    ],
+    "universal": [
+     {
+      "id": "term-reset-token",
+      "kind": "term",
+      "step": "03",
+      "label": "",
+      "via": "term named in the pack"
+     },
+     {
+      "id": "rule-contract-tests-on-every-pr",
+      "kind": "rule",
+      "step": "10",
+      "label": "Every pull request runs the contract test suite before merge.",
+      "via": "whole kind"
+     },
+     {
+      "id": "rule-security-review-of-token-handling",
+      "kind": "rule",
+      "step": "10",
+      "label": "A person reviews every change to reset-token handling before release.",
+      "via": "whole kind"
+     },
+     {
+      "id": "rule-spec-check-on-every-pr",
+      "kind": "rule",
+      "step": "10",
+      "label": "Every pull request passes the spec merge check.",
+      "via": "whole kind"
+     },
+     {
+      "id": "15_scaffold.json",
+      "kind": "pointer",
+      "step": null,
+      "label": ".interface_map",
+      "via": "pointer"
+     }
+    ]
+   },
+   "counts": {
+    "nodes": 31,
+    "sections": {
+     "core criteria": 3,
+     "obligations": 4,
+     "APIs and errors": 2,
+     "lineage": 3,
+     "assumptions": 1,
+     "constraints": 2,
+     "threats": 2,
+     "delivery": 7,
+     "dependencies": 0,
+     "third parties": 2,
+     "verifiers": 2,
+     "universal": 5
+    }
+   },
+   "ambiguity_report": []
+  },
+  "expand": "pack 16b for PWRESET_CONFIRM_EXPIRED_01 (plan-item, step 16a)\ncore criteria\n  ms-account-recovery (parent of task-implement-password-reset-confirm)\n    {\n      \"milestone_id\": \"ms-account-recovery\",\n      \"name\": \"Account Recovery\",\n      \"target_date\": \"2026-12-15\",\n      \"user_story\": \"As a registered member, I want to reset a forgotten password so that I can get back in without support.\",\n      \"tasks\": [\n        \"task-implement-password-reset-confirm\"\n      ]\n    }\n  task-implement-password-reset-confirm (parent of tc-confirm-expired-token)\n    {\n      \"task_id\": \"task-implement-password-reset-confirm\",\n      \"description\": \"Implement the confirm endpoint that redeems a reset token and sets the new password.\",\n      \"acceptance_criteria\": [\n        \"tc-confirm-expired-token\",\n        \"tc-confirm-reused-token\"\n      ]\n    }\n  tc-confirm-expired-token\n    {\n      \"criterion_id\": \"tc-confirm-expired-token\",\n      \"text\": \"POST /v1/password-resets/{token} with a token issued 31 minutes earlier returns HTTP 410 with error token-expired and leaves the password hash unchanged.\",\n      \"refines\": [\n        \"ac-password-reset-1\",\n        \"ac-password-reset-2\",\n        \"ac-password-reset-3\"\n      ],\n      \"verified_by\": [\n        \"fix-password-reset-expired-token\"\n      ]\n    }\nobligations\n  ac-password-reset-1\n    {\n      \"criterion_id\": \"ac-password-reset-1\",\n      \"scope\": \"in\",\n      \"text\": \"Given a registered member who forgot their password, when a reset is requested, then a single-use link is emailed to the account address.\"\n    }\n  ac-password-reset-2\n    {\n      \"criterion_id\": \"ac-password-reset-2\",\n      \"scope\": \"in\",\n      \"text\": \"Given a reset token issued less than 30 minutes ago and not yet used, when a new password is submitted with it, then the password is changed and the token is spent.\"\n    }\n  ac-password-reset-3\n    {\n      \"criterion_id\": \"ac-password-reset-3\",\n      \"scope\": \"in\",\n      \"text\": \"Given a reset token that has expired or was already used, when a new password is submitted with it, then the request is rejected and the stored password is unchanged.\"\n    }\n  fr-password-reset (parent of ac-password-reset-1)\n    {\n      \"fr_id\": \"fr-password-reset\",\n      \"priority\": \"must-have\",\n      \"scope\": \"in\",\n      \"statement\": \"The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account address, which expires 30 minutes after it is issued.\",\n      \"acceptance_criteria\": [\n        \"ac-password-reset-1\",\n        \"ac-password-reset-2\",\n        \"ac-password-reset-3\"\n      ],\n      \"derives_from\": [\n        \"cap-account-recovery\"\n      ],\n      \"capability_ref\": {\n        \"id\": \"cn:project:capability:account-recovery\",\n        \"kind\": \"capability\",\n        \"version\": \"1.0.0\"\n      }\n    }\nAPIs and errors\n  api-password-reset-confirm\n    {\n      \"api_id\": \"api-password-reset-confirm\",\n      \"name\": \"Confirm Password Reset\",\n      \"version\": \"v1\",\n      \"protocol\": \"http\",\n      \"path\": \"/v1/password-resets/{token}\",\n      \"method\": \"POST\",\n      \"owner\": \"api\",\n      \"security\": \"none\",\n      \"errors\": [\n        \"err-password-reset-confirm-token-expired\"\n      ],\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"fr-password-reset\"\n      ],\n      \"provided_by\": [\n        \"identity-service\"\n      ],\n      \"relies_on\": [\n        \"tp-argon2\"\n      ],\n      \"interface_ref\": {\n        \"id\": \"cn:project:interface:password-reset\",\n        \"kind\": \"interface\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  err-password-reset-confirm-token-expired\n    {\n      \"error_id\": \"err-password-reset-confirm-token-expired\",\n      \"code\": \"token-expired\",\n      \"severity\": \"error\",\n      \"message\": \"The reset token has expired or was already used.\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"ac-password-reset-3\"\n      ],\n      \"protocol_status\": 410\n    }\nlineage\n  scope-password-reset\n    {\n      \"scope_id\": \"scope-password-reset\",\n      \"scope\": \"in\",\n      \"text\": \"A registered member can reset a forgotten password through an emailed single-use link.\",\n      \"derives_from\": [\n        \"seed-accounts\",\n        \"need-fewer-reset-tickets\"\n      ]\n    }\n  cap-account-recovery\n    {\n      \"capability_id\": \"cap-account-recovery\",\n      \"verb\": \"recover\",\n      \"scope\": \"in\",\n      \"owner\": \"product\",\n      \"description\": \"A registered member can regain access to their account without contacting support.\",\n      \"derives_from\": [\n        \"scope-password-reset\",\n        \"seg-registered-member\"\n      ],\n      \"assumes\": [\n        \"asm-member-controls-email\"\n      ],\n      \"capability_ref\": {\n        \"id\": \"cn:project:capability:account-recovery\",\n        \"kind\": \"capability\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  fr-password-reset\n    {\n      \"fr_id\": \"fr-password-reset\",\n      \"priority\": \"must-have\",\n      \"scope\": \"in\",\n      \"statement\": \"The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account address, which expires 30 minutes after it is issued.\",\n      \"acceptance_criteria\": [\n        \"ac-password-reset-1\",\n        \"ac-password-reset-2\",\n        \"ac-password-reset-3\"\n      ],\n      \"derives_from\": [\n        \"cap-account-recovery\"\n      ],\n      \"capability_ref\": {\n        \"id\": \"cn:project:capability:account-recovery\",\n        \"kind\": \"capability\",\n        \"version\": \"1.0.0\"\n      }\n    }\nassumptions\n  asm-member-controls-email\n    {\n      \"assumption_id\": \"asm-member-controls-email\",\n      \"text\": \"A member's email account is under the member's control.\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\nconstraints\n  inv-reset-token-single-use\n    {\n      \"inv_id\": \"inv-reset-token-single-use\",\n      \"language\": \"text\",\n      \"severity\": \"error\",\n      \"enforcement_point\": \"service\",\n      \"description\": \"The system ensures that a reset token changes a password at most once.\",\n      \"expression\": \"redeem(token) succeeds only if token.used_at == null; a successful redeem sets token.used_at\",\n      \"constrains\": [\n        \"fr-password-reset\",\n        \"api-password-reset-confirm\",\n        \"identity-service\",\n        \"err-password-reset-confirm-token-expired\"\n      ],\n      \"policy_ref\": {\n        \"id\": \"cn:core:policy:spec-first\",\n        \"kind\": \"policy\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  nfr-latency-reset-email\n    {\n      \"nfr_id\": \"nfr-latency-reset-email\",\n      \"category\": \"latency\",\n      \"metric\": \"reset email delivery time p95\",\n      \"target\": 60000,\n      \"unit\": \"ms\",\n      \"stage\": \"staging\",\n      \"owner\": \"ops\",\n      \"measurement_method\": \"Synthetic reset request every 15 minutes in staging; time to receipt in a test inbox.\",\n      \"constrains\": [\n        \"fr-password-reset\"\n      ],\n      \"derives_from\": [\n        \"metric-recovery-time\"\n      ],\n      \"relies_on\": [\n        \"tp-mailrelay\"\n      ],\n      \"metric_ref\": {\n        \"id\": \"cn:core:metric:p95-response-time\",\n        \"kind\": \"metric\",\n        \"version\": \"1.0.0\"\n      },\n      \"unit_ref\": {\n        \"id\": \"cn:core:unit:ms\",\n        \"kind\": \"unit\",\n        \"version\": \"1.0.0\"\n      },\n      \"environment_ref\": {\n        \"id\": \"cn:core:environment:staging\",\n        \"kind\": \"environment\",\n        \"version\": \"1.0.0\"\n      },\n      \"stage_ref\": {\n        \"id\": \"cn:core:stage:staging\",\n        \"kind\": \"stage\",\n        \"version\": \"1.0.0\"\n      }\n    }\nthreats\n  ec-token-at-expiry-second\n    {\n      \"id\": \"ec-token-at-expiry-second\",\n      \"scope\": \"in\",\n      \"description\": \"A token redeemed in the second it expires.\",\n      \"trigger\": \"Clock reaches issued_at + 30 min.\",\n      \"threatens\": [\n        \"api-password-reset-confirm\"\n      ],\n      \"mitigated_by\": [\n        \"ac-password-reset-3\",\n        \"fix-password-reset-expired-token\"\n      ]\n    }\n  threat-reset-token-replay\n    {\n      \"threat_id\": \"threat-reset-token-replay\",\n      \"category\": \"authn\",\n      \"severity\": \"high\",\n      \"description\": \"An attacker who obtains a used or expired reset link replays it to set the account password.\",\n      \"derives_from\": [\n        \"risk-reset-link-takeover\"\n      ],\n      \"threatens\": [\n        \"api-password-reset-confirm\"\n      ],\n      \"mitigated_by\": [\n        \"inv-reset-token-single-use\",\n        \"fix-password-reset-expired-token\"\n      ],\n      \"risk_category_ref\": {\n        \"id\": \"cn:core:risk_category:security\",\n        \"kind\": \"risk_category\",\n        \"version\": \"1.0.0\"\n      }\n    }\ndelivery\n  conn-identity-to-mailrelay\n    {\n      \"connection_id\": \"conn-identity-to-mailrelay\",\n      \"derives_from\": [\n        \"identity-service\"\n      ],\n      \"connects_to\": [\n        \"tp-mailrelay\"\n      ],\n      \"protocol\": \"http\",\n      \"trust_boundary\": \"partner\",\n      \"auth\": \"key\",\n      \"rate_limit\": {\n        \"rps\": 50,\n        \"burst\": 100,\n        \"window_s\": 60,\n        \"scope\": \"client\"\n      }\n    }\n  ci\n    {\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"con-staged-delivery\"\n      ]\n    }\n  contract-tests\n    {\n      \"gate_id\": \"contract-tests\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"identity-service\"\n      ]\n    }\n  secret-mailrelay-api-key\n    {\n      \"secret_id\": \"secret-mailrelay-api-key\",\n      \"name\": \"MAILRELAY_API_KEY\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"conn-identity-to-mailrelay\"\n      ]\n    }\n  secret-reset-token-signing-key\n    {\n      \"secret_id\": \"secret-reset-token-signing-key\",\n      \"name\": \"RESET_TOKEN_SIGNING_KEY\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"identity-service\"\n      ]\n    }\n  job-contract-tests\n    {\n      \"job_id\": \"job-contract-tests\",\n      \"name\": \"Contract Tests\",\n      \"steps\": [\n        {\n          \"name\": \"Run Contract Suite\",\n          \"command\": \"npm run test:contract\"\n        }\n      ],\n      \"environment_ref\": {\n        \"id\": \"cn:core:environment:ci\",\n        \"kind\": \"environment\",\n        \"version\": \"1.0.0\"\n      },\n      \"realises\": [\n        \"ci\",\n        \"contract-tests\",\n        \"rule-contract-tests-on-every-pr\"\n      ]\n    }\n  scaffold-password-reset-confirm\n    {\n      \"row_id\": \"scaffold-password-reset-confirm\",\n      \"realises\": [\n        \"api-password-reset-confirm\"\n      ],\n      \"path\": \"src/routes/password-resets/confirm.ts\"\n    }\ndependencies       none\nthird parties\n  tp-argon2 0.41.1\n    {\n      \"third_party_id\": \"tp-argon2\",\n      \"name\": \"argon2 (npm package)\",\n      \"pin\": \"0.41.1\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\n  tp-mailrelay api-v3\n    {\n      \"third_party_id\": \"tp-mailrelay\",\n      \"name\": \"MailRelay transactional email API\",\n      \"pin\": \"api-v3\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\nverifiers\n  fix-password-reset-expired-token\n    {\n      \"fixture_id\": \"fix-password-reset-expired-token\",\n      \"mode\": \"contract\",\n      \"description\": \"The confirm endpoint rejects a token issued 31 minutes earlier and leaves the password unchanged.\",\n      \"verifies\": [\n        \"ac-password-reset-3\",\n        \"api-password-reset-confirm\"\n      ],\n      \"input\": {\n        \"method\": \"POST\",\n        \"path\": \"/v1/password-resets/tok-fixture-expired\",\n        \"body\": {\n          \"new_password\": \"N3w-Passw0rd!\"\n        }\n      },\n      \"expected\": {\n        \"status\": 410,\n        \"body\": {\n          \"error\": \"token-expired\"\n        }\n      },\n      \"tag_ref\": {\n        \"id\": \"cn:core:tag:critical-path\",\n        \"kind\": \"tag\",\n        \"version\": \"1.0.0\"\n      },\n      \"expects\": [\n        \"err-password-reset-confirm-token-expired\"\n      ]\n    }\n  ver-password-reset-expired-token\n    {\n      \"verification_id\": \"ver-password-reset-expired-token\",\n      \"verifies\": [\n        \"fix-password-reset-expired-token\"\n      ],\n      \"stage\": \"dev\",\n      \"commands\": [\n        \"npx vitest run tests/contract/password-reset-confirm.test.ts -t \\\"expired token\\\"\"\n      ],\n      \"output_guard\": \"expired token .*passed\"\n    }\nuniversal\n  term-reset-token\n    {\n      \"term_id\": \"term-reset-token\",\n      \"term\": \"reset token\",\n      \"definition\": \"A single-use secret, sent by email, that authorises one password change for one account until it expires.\",\n      \"term_ref\": {\n        \"id\": \"cn:project:term:reset-token\",\n        \"kind\": \"term\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  rule-contract-tests-on-every-pr\n    {\n      \"rule_id\": \"rule-contract-tests-on-every-pr\",\n      \"scope\": \"in\",\n      \"text\": \"Every pull request runs the contract test suite before merge.\",\n      \"derives_from\": [\n        \"contract-tests\"\n      ]\n    }\n  rule-security-review-of-token-handling\n    {\n      \"rule_id\": \"rule-security-review-of-token-handling\",\n      \"scope\": \"in\",\n      \"enforcer\": \"review\",\n      \"text\": \"A person reviews every change to reset-token handling before release.\",\n      \"derives_from\": [\n        \"risk-reset-link-takeover\"\n      ]\n    }\n  rule-spec-check-on-every-pr\n    {\n      \"rule_id\": \"rule-spec-check-on-every-pr\",\n      \"scope\": \"in\",\n      \"text\": \"Every pull request passes the spec merge check.\",\n      \"derives_from\": [\n        \"risk-reset-link-takeover\"\n      ],\n      \"cli_command\": \"spec-check\"\n    }\n  15_scaffold.json\n    (content not on the graph)\nambiguity report   none outside the pack"
+ },
+ "16c": {
+  "json": {
+   "role": "16c",
+   "start": {
+    "id": "ms-account-recovery",
+    "kind": "roadmap-milestone",
+    "step": "14",
+    "label": "Account Recovery",
+    "via": ""
+   },
+   "sections": {
+    "core criteria": [
+     {
+      "id": "milestone-account-recovery",
+      "kind": "design-milestone",
+      "step": "09",
+      "label": "Account Recovery",
+      "via": "schedules in fr-password-reset"
+     },
+     {
+      "id": "task-implement-password-reset-confirm",
+      "kind": "task",
+      "step": "14",
+      "label": "Implement the confirm endpoint that redeems a reset token and sets the new password.",
+      "via": "child of ms-account-recovery"
+     },
+     {
+      "id": "tc-confirm-expired-token",
+      "kind": "task-criterion",
+      "step": "14",
+      "label": "POST /v1/password-resets/{token} with a token issued 31 minutes earlier returns HTTP 410 with error token-expired and le",
+      "via": "child of task-implement-password-reset-confirm"
+     },
+     {
+      "id": "tc-confirm-reused-token",
+      "kind": "task-criterion",
+      "step": "14",
+      "label": "A second redemption of a token that already changed the password returns HTTP 410, even within 30 minutes.",
+      "via": "child of task-implement-password-reset-confirm"
+     },
+     {
+      "id": "anchor-ms-account-recovery",
+      "kind": "anchor-row",
+      "step": "16",
+      "label": "Confirm endpoint in progress.",
+      "via": "about in ms-account-recovery"
+     },
+     {
+      "id": "PWRESET_CONFIRM_EXPIRED_01",
+      "kind": "plan-item",
+      "step": "16a",
+      "label": "The confirm handler returns 410 token-expired for a token older than 30 minutes.",
+      "via": "realises in tc-confirm-expired-token"
+     }
+    ],
+    "obligations": [
+     {
+      "id": "ac-password-reset-1",
+      "kind": "criterion",
+      "step": "04",
+      "label": "Given a registered member who forgot their password, when a reset is requested, then a single-use link is emailed to the",
+      "via": "refines out tc-confirm-expired-token"
+     },
+     {
+      "id": "ac-password-reset-2",
+      "kind": "criterion",
+      "step": "04",
+      "label": "Given a reset token issued less than 30 minutes ago and not yet used, when a new password is submitted with it, then the",
+      "via": "refines out tc-confirm-expired-token"
+     },
+     {
+      "id": "ac-password-reset-3",
+      "kind": "criterion",
+      "step": "04",
+      "label": "Given a reset token that has expired or was already used, when a new password is submitted with it, then the request is ",
+      "via": "refines out tc-confirm-expired-token"
+     },
+     {
+      "id": "fr-password-reset",
+      "kind": "fr",
+      "step": "04",
+      "label": "The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account",
+      "via": "parent of ac-password-reset-1"
+     },
+     {
+      "id": "inv-reset-token-single-use",
+      "kind": "invariant",
+      "step": "06",
+      "label": "The system ensures that a reset token changes a password at most once.",
+      "via": "refines out tc-confirm-reused-token"
+     }
+    ],
+    "APIs and errors": [
+     {
+      "id": "api-password-reset-confirm",
+      "kind": "api",
+      "step": "05",
+      "label": "Confirm Password Reset",
+      "via": "derives_from in fr-password-reset"
+     },
+     {
+      "id": "err-password-reset-confirm-token-expired",
+      "kind": "api-error",
+      "step": "05",
+      "label": "",
+      "via": "derives_from in ac-password-reset-3"
+     }
+    ],
+    "lineage": [
+     {
+      "id": "scope-password-reset",
+      "kind": "scope-item",
+      "step": "00",
+      "label": "A registered member can reset a forgotten password through an emailed single-use link.",
+      "via": "derives_from out cap-account-recovery"
+     },
+     {
+      "id": "cap-account-recovery",
+      "kind": "capability",
+      "step": "01",
+      "label": "A registered member can regain access to their account without contacting support.",
+      "via": "derives_from out fr-password-reset"
+     },
+     {
+      "id": "fr-password-reset",
+      "kind": "fr",
+      "step": "04",
+      "label": "The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account",
+      "via": "start set"
+     }
+    ],
+    "constraints": [
+     {
+      "id": "inv-reset-token-single-use",
+      "kind": "invariant",
+      "step": "06",
+      "label": "The system ensures that a reset token changes a password at most once.",
+      "via": "constrains in fr-password-reset"
+     },
+     {
+      "id": "nfr-latency-reset-email",
+      "kind": "nfr",
+      "step": "07",
+      "label": "",
+      "via": "constrains in fr-password-reset"
+     }
+    ],
+    "threats": [
+     {
+      "id": "ec-token-at-expiry-second",
+      "kind": "edge-case",
+      "step": "11",
+      "label": "A token redeemed in the second it expires.",
+      "via": "threatens in api-password-reset-confirm"
+     },
+     {
+      "id": "threat-reset-token-replay",
+      "kind": "threat",
+      "step": "11",
+      "label": "An attacker who obtains a used or expired reset link replays it to set the account password.",
+      "via": "threatens in api-password-reset-confirm"
+     }
+    ],
+    "delivery": [
+     {
+      "id": "conn-identity-to-mailrelay",
+      "kind": "connection",
+      "step": "02",
+      "label": "",
+      "via": "derives_from in identity-service"
+     },
+     {
+      "id": "identity-service",
+      "kind": "component",
+      "step": "02",
+      "label": "",
+      "via": "provided_by out api-password-reset-confirm"
+     },
+     {
+      "id": "ci",
+      "kind": "environment",
+      "step": "02a",
+      "label": "",
+      "via": "realises out job-contract-tests"
+     },
+     {
+      "id": "contract-tests",
+      "kind": "gate",
+      "step": "02a",
+      "label": "",
+      "via": "derives_from in identity-service"
+     },
+     {
+      "id": "secret-mailrelay-api-key",
+      "kind": "secret",
+      "step": "02a",
+      "label": "MAILRELAY_API_KEY",
+      "via": "derives_from in conn-identity-to-mailrelay"
+     },
+     {
+      "id": "secret-reset-token-signing-key",
+      "kind": "secret",
+      "step": "02a",
+      "label": "RESET_TOKEN_SIGNING_KEY",
+      "via": "derives_from in identity-service"
+     },
+     {
+      "id": "job-contract-tests",
+      "kind": "job",
+      "step": "12",
+      "label": "Contract Tests",
+      "via": "realises in contract-tests"
+     },
+     {
+      "id": "scaffold-password-reset-confirm",
+      "kind": "scaffold-row",
+      "step": "15",
+      "label": "",
+      "via": "realises in api-password-reset-confirm"
+     }
+    ],
+    "dependencies": [],
+    "third parties": [
+     {
+      "id": "tp-argon2",
+      "kind": "third-party",
+      "step": "02",
+      "label": "argon2 (npm package) 0.41.1",
+      "via": "relies_on out api-password-reset-confirm",
+      "pin": "0.41.1"
+     },
+     {
+      "id": "tp-mailrelay",
+      "kind": "third-party",
+      "step": "02",
+      "label": "MailRelay transactional email API api-v3",
+      "via": "relies_on out nfr-latency-reset-email",
+      "pin": "api-v3"
+     }
+    ],
+    "verifiers": [
+     {
+      "id": "fix-password-reset-expired-token",
+      "kind": "fixture",
+      "step": "08",
+      "label": "The confirm endpoint rejects a token issued 31 minutes earlier and leaves the password unchanged.",
+      "via": "verified_by out tc-confirm-expired-token"
+     },
+     {
+      "id": "fix-password-reset-reused-token",
+      "kind": "fixture",
+      "step": "08",
+      "label": "The confirm endpoint rejects a token that already changed a password, even within 30 minutes.",
+      "via": "verified_by out tc-confirm-reused-token"
+     },
+     {
+      "id": "ver-password-reset-expired-token",
+      "kind": "verification-record",
+      "step": null,
+      "label": "",
+      "via": "verifies in fix-password-reset-expired-token"
+     }
+    ],
+    "universal": [
+     {
+      "id": "term-reset-token",
+      "kind": "term",
+      "step": "03",
+      "label": "",
+      "via": "term named in the pack"
+     },
+     {
+      "id": "rule-contract-tests-on-every-pr",
+      "kind": "rule",
+      "step": "10",
+      "label": "Every pull request runs the contract test suite before merge.",
+      "via": "whole kind"
+     },
+     {
+      "id": "rule-security-review-of-token-handling",
+      "kind": "rule",
+      "step": "10",
+      "label": "A person reviews every change to reset-token handling before release.",
+      "via": "whole kind"
+     },
+     {
+      "id": "rule-spec-check-on-every-pr",
+      "kind": "rule",
+      "step": "10",
+      "label": "Every pull request passes the spec merge check.",
+      "via": "whole kind"
+     },
+     {
+      "id": "15_scaffold.json",
+      "kind": "pointer",
+      "step": null,
+      "label": ".interface_map",
+      "via": "pointer"
+     }
+    ]
+   },
+   "counts": {
+    "nodes": 35,
+    "sections": {
+     "core criteria": 6,
+     "obligations": 5,
+     "APIs and errors": 2,
+     "lineage": 3,
+     "constraints": 2,
+     "threats": 2,
+     "delivery": 8,
+     "dependencies": 0,
+     "third parties": 2,
+     "verifiers": 3,
+     "universal": 5
+    }
+   },
+   "ambiguity_report": []
+  },
+  "expand": "pack 16c for ms-account-recovery (roadmap-milestone, step 14)\ncore criteria\n  milestone-account-recovery\n    {\n      \"milestone_id\": \"milestone-account-recovery\",\n      \"name\": \"Account Recovery\",\n      \"schedules\": [\n        \"fr-password-reset\",\n        \"risk-reset-link-takeover\"\n      ]\n    }\n  task-implement-password-reset-confirm\n    {\n      \"task_id\": \"task-implement-password-reset-confirm\",\n      \"description\": \"Implement the confirm endpoint that redeems a reset token and sets the new password.\",\n      \"acceptance_criteria\": [\n        \"tc-confirm-expired-token\",\n        \"tc-confirm-reused-token\"\n      ]\n    }\n  tc-confirm-expired-token\n    {\n      \"criterion_id\": \"tc-confirm-expired-token\",\n      \"text\": \"POST /v1/password-resets/{token} with a token issued 31 minutes earlier returns HTTP 410 with error token-expired and leaves the password hash unchanged.\",\n      \"refines\": [\n        \"ac-password-reset-1\",\n        \"ac-password-reset-2\",\n        \"ac-password-reset-3\"\n      ],\n      \"verified_by\": [\n        \"fix-password-reset-expired-token\"\n      ]\n    }\n  tc-confirm-reused-token\n    {\n      \"criterion_id\": \"tc-confirm-reused-token\",\n      \"text\": \"A second redemption of a token that already changed the password returns HTTP 410, even within 30 minutes.\",\n      \"refines\": [\n        \"inv-reset-token-single-use\"\n      ],\n      \"verified_by\": [\n        \"fix-password-reset-reused-token\"\n      ]\n    }\n  anchor-ms-account-recovery\n    {\n      \"anchor_id\": \"anchor-ms-account-recovery\",\n      \"about\": [\n        \"ms-account-recovery\"\n      ],\n      \"status\": \"in_progress\",\n      \"checklist_id_prefix\": \"PWRESET\",\n      \"summary\": \"Confirm endpoint in progress.\"\n    }\n  PWRESET_CONFIRM_EXPIRED_01\n    {\n      \"id\": \"PWRESET_CONFIRM_EXPIRED_01\",\n      \"realises\": [\n        \"tc-confirm-expired-token\"\n      ],\n      \"description\": \"The confirm handler returns 410 token-expired for a token older than 30 minutes.\",\n      \"type\": \"behavior\",\n      \"layer\": \"api\",\n      \"implementation\": {\n        \"actions\": [\n          {\n            \"type\": \"file_edit\",\n            \"target\": \"src/routes/password-resets/confirm.ts\",\n            \"description\": \"Reject expired tokens before the password update.\",\n            \"id\": \"a01\"\n          }\n        ]\n      }\n    }\nobligations\n  ac-password-reset-1\n    {\n      \"criterion_id\": \"ac-password-reset-1\",\n      \"scope\": \"in\",\n      \"text\": \"Given a registered member who forgot their password, when a reset is requested, then a single-use link is emailed to the account address.\"\n    }\n  ac-password-reset-2\n    {\n      \"criterion_id\": \"ac-password-reset-2\",\n      \"scope\": \"in\",\n      \"text\": \"Given a reset token issued less than 30 minutes ago and not yet used, when a new password is submitted with it, then the password is changed and the token is spent.\"\n    }\n  ac-password-reset-3\n    {\n      \"criterion_id\": \"ac-password-reset-3\",\n      \"scope\": \"in\",\n      \"text\": \"Given a reset token that has expired or was already used, when a new password is submitted with it, then the request is rejected and the stored password is unchanged.\"\n    }\n  fr-password-reset (parent of ac-password-reset-1)\n    {\n      \"fr_id\": \"fr-password-reset\",\n      \"priority\": \"must-have\",\n      \"scope\": \"in\",\n      \"statement\": \"The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account address, which expires 30 minutes after it is issued.\",\n      \"acceptance_criteria\": [\n        \"ac-password-reset-1\",\n        \"ac-password-reset-2\",\n        \"ac-password-reset-3\"\n      ],\n      \"derives_from\": [\n        \"cap-account-recovery\"\n      ],\n      \"capability_ref\": {\n        \"id\": \"cn:project:capability:account-recovery\",\n        \"kind\": \"capability\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  inv-reset-token-single-use\n    {\n      \"inv_id\": \"inv-reset-token-single-use\",\n      \"language\": \"text\",\n      \"severity\": \"error\",\n      \"enforcement_point\": \"service\",\n      \"description\": \"The system ensures that a reset token changes a password at most once.\",\n      \"expression\": \"redeem(token) succeeds only if token.used_at == null; a successful redeem sets token.used_at\",\n      \"constrains\": [\n        \"fr-password-reset\",\n        \"api-password-reset-confirm\",\n        \"identity-service\",\n        \"err-password-reset-confirm-token-expired\"\n      ],\n      \"policy_ref\": {\n        \"id\": \"cn:core:policy:spec-first\",\n        \"kind\": \"policy\",\n        \"version\": \"1.0.0\"\n      }\n    }\nAPIs and errors\n  api-password-reset-confirm\n    {\n      \"api_id\": \"api-password-reset-confirm\",\n      \"name\": \"Confirm Password Reset\",\n      \"version\": \"v1\",\n      \"protocol\": \"http\",\n      \"path\": \"/v1/password-resets/{token}\",\n      \"method\": \"POST\",\n      \"owner\": \"api\",\n      \"security\": \"none\",\n      \"errors\": [\n        \"err-password-reset-confirm-token-expired\"\n      ],\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"fr-password-reset\"\n      ],\n      \"provided_by\": [\n        \"identity-service\"\n      ],\n      \"relies_on\": [\n        \"tp-argon2\"\n      ],\n      \"interface_ref\": {\n        \"id\": \"cn:project:interface:password-reset\",\n        \"kind\": \"interface\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  err-password-reset-confirm-token-expired\n    {\n      \"error_id\": \"err-password-reset-confirm-token-expired\",\n      \"code\": \"token-expired\",\n      \"severity\": \"error\",\n      \"message\": \"The reset token has expired or was already used.\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"ac-password-reset-3\"\n      ],\n      \"protocol_status\": 410\n    }\nlineage\n  scope-password-reset\n    {\n      \"scope_id\": \"scope-password-reset\",\n      \"scope\": \"in\",\n      \"text\": \"A registered member can reset a forgotten password through an emailed single-use link.\",\n      \"derives_from\": [\n        \"seed-accounts\",\n        \"need-fewer-reset-tickets\"\n      ]\n    }\n  cap-account-recovery\n    {\n      \"capability_id\": \"cap-account-recovery\",\n      \"verb\": \"recover\",\n      \"scope\": \"in\",\n      \"owner\": \"product\",\n      \"description\": \"A registered member can regain access to their account without contacting support.\",\n      \"derives_from\": [\n        \"scope-password-reset\",\n        \"seg-registered-member\"\n      ],\n      \"assumes\": [\n        \"asm-member-controls-email\"\n      ],\n      \"capability_ref\": {\n        \"id\": \"cn:project:capability:account-recovery\",\n        \"kind\": \"capability\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  fr-password-reset\n    {\n      \"fr_id\": \"fr-password-reset\",\n      \"priority\": \"must-have\",\n      \"scope\": \"in\",\n      \"statement\": \"The system shall let a registered member set a new password by redeeming a single-use reset token emailed to the account address, which expires 30 minutes after it is issued.\",\n      \"acceptance_criteria\": [\n        \"ac-password-reset-1\",\n        \"ac-password-reset-2\",\n        \"ac-password-reset-3\"\n      ],\n      \"derives_from\": [\n        \"cap-account-recovery\"\n      ],\n      \"capability_ref\": {\n        \"id\": \"cn:project:capability:account-recovery\",\n        \"kind\": \"capability\",\n        \"version\": \"1.0.0\"\n      }\n    }\nconstraints\n  inv-reset-token-single-use\n    {\n      \"inv_id\": \"inv-reset-token-single-use\",\n      \"language\": \"text\",\n      \"severity\": \"error\",\n      \"enforcement_point\": \"service\",\n      \"description\": \"The system ensures that a reset token changes a password at most once.\",\n      \"expression\": \"redeem(token) succeeds only if token.used_at == null; a successful redeem sets token.used_at\",\n      \"constrains\": [\n        \"fr-password-reset\",\n        \"api-password-reset-confirm\",\n        \"identity-service\",\n        \"err-password-reset-confirm-token-expired\"\n      ],\n      \"policy_ref\": {\n        \"id\": \"cn:core:policy:spec-first\",\n        \"kind\": \"policy\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  nfr-latency-reset-email\n    {\n      \"nfr_id\": \"nfr-latency-reset-email\",\n      \"category\": \"latency\",\n      \"metric\": \"reset email delivery time p95\",\n      \"target\": 60000,\n      \"unit\": \"ms\",\n      \"stage\": \"staging\",\n      \"owner\": \"ops\",\n      \"measurement_method\": \"Synthetic reset request every 15 minutes in staging; time to receipt in a test inbox.\",\n      \"constrains\": [\n        \"fr-password-reset\"\n      ],\n      \"derives_from\": [\n        \"metric-recovery-time\"\n      ],\n      \"relies_on\": [\n        \"tp-mailrelay\"\n      ],\n      \"metric_ref\": {\n        \"id\": \"cn:core:metric:p95-response-time\",\n        \"kind\": \"metric\",\n        \"version\": \"1.0.0\"\n      },\n      \"unit_ref\": {\n        \"id\": \"cn:core:unit:ms\",\n        \"kind\": \"unit\",\n        \"version\": \"1.0.0\"\n      },\n      \"environment_ref\": {\n        \"id\": \"cn:core:environment:staging\",\n        \"kind\": \"environment\",\n        \"version\": \"1.0.0\"\n      },\n      \"stage_ref\": {\n        \"id\": \"cn:core:stage:staging\",\n        \"kind\": \"stage\",\n        \"version\": \"1.0.0\"\n      }\n    }\nthreats\n  ec-token-at-expiry-second\n    {\n      \"id\": \"ec-token-at-expiry-second\",\n      \"scope\": \"in\",\n      \"description\": \"A token redeemed in the second it expires.\",\n      \"trigger\": \"Clock reaches issued_at + 30 min.\",\n      \"threatens\": [\n        \"api-password-reset-confirm\"\n      ],\n      \"mitigated_by\": [\n        \"ac-password-reset-3\",\n        \"fix-password-reset-expired-token\"\n      ]\n    }\n  threat-reset-token-replay\n    {\n      \"threat_id\": \"threat-reset-token-replay\",\n      \"category\": \"authn\",\n      \"severity\": \"high\",\n      \"description\": \"An attacker who obtains a used or expired reset link replays it to set the account password.\",\n      \"derives_from\": [\n        \"risk-reset-link-takeover\"\n      ],\n      \"threatens\": [\n        \"api-password-reset-confirm\"\n      ],\n      \"mitigated_by\": [\n        \"inv-reset-token-single-use\",\n        \"fix-password-reset-expired-token\"\n      ],\n      \"risk_category_ref\": {\n        \"id\": \"cn:core:risk_category:security\",\n        \"kind\": \"risk_category\",\n        \"version\": \"1.0.0\"\n      }\n    }\ndelivery\n  conn-identity-to-mailrelay\n    {\n      \"connection_id\": \"conn-identity-to-mailrelay\",\n      \"derives_from\": [\n        \"identity-service\"\n      ],\n      \"connects_to\": [\n        \"tp-mailrelay\"\n      ],\n      \"protocol\": \"http\",\n      \"trust_boundary\": \"partner\",\n      \"auth\": \"key\",\n      \"rate_limit\": {\n        \"rps\": 50,\n        \"burst\": 100,\n        \"window_s\": 60,\n        \"scope\": \"client\"\n      }\n    }\n  identity-service\n    {\n      \"component_id\": \"identity-service\",\n      \"type\": \"service\",\n      \"owner\": \"engineering\",\n      \"responsibilities\": [\n        \"Issues and redeems password reset tokens\",\n        \"Stores password hashes\",\n        \"Serves the password reset endpoints\"\n      ],\n      \"derives_from\": [\n        \"cap-account-recovery\"\n      ]\n    }\n  ci\n    {\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"con-staged-delivery\"\n      ]\n    }\n  contract-tests\n    {\n      \"gate_id\": \"contract-tests\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"identity-service\"\n      ]\n    }\n  secret-mailrelay-api-key\n    {\n      \"secret_id\": \"secret-mailrelay-api-key\",\n      \"name\": \"MAILRELAY_API_KEY\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"conn-identity-to-mailrelay\"\n      ]\n    }\n  secret-reset-token-signing-key\n    {\n      \"secret_id\": \"secret-reset-token-signing-key\",\n      \"name\": \"RESET_TOKEN_SIGNING_KEY\",\n      \"scope\": \"in\",\n      \"derives_from\": [\n        \"identity-service\"\n      ]\n    }\n  job-contract-tests\n    {\n      \"job_id\": \"job-contract-tests\",\n      \"name\": \"Contract Tests\",\n      \"steps\": [\n        {\n          \"name\": \"Run Contract Suite\",\n          \"command\": \"npm run test:contract\"\n        }\n      ],\n      \"environment_ref\": {\n        \"id\": \"cn:core:environment:ci\",\n        \"kind\": \"environment\",\n        \"version\": \"1.0.0\"\n      },\n      \"realises\": [\n        \"ci\",\n        \"contract-tests\",\n        \"rule-contract-tests-on-every-pr\"\n      ]\n    }\n  scaffold-password-reset-confirm\n    {\n      \"row_id\": \"scaffold-password-reset-confirm\",\n      \"realises\": [\n        \"api-password-reset-confirm\"\n      ],\n      \"path\": \"src/routes/password-resets/confirm.ts\"\n    }\ndependencies       none\nthird parties\n  tp-argon2 0.41.1\n    {\n      \"third_party_id\": \"tp-argon2\",\n      \"name\": \"argon2 (npm package)\",\n      \"pin\": \"0.41.1\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\n  tp-mailrelay api-v3\n    {\n      \"third_party_id\": \"tp-mailrelay\",\n      \"name\": \"MailRelay transactional email API\",\n      \"pin\": \"api-v3\",\n      \"derives_from\": [\n        \"seed-accounts\"\n      ]\n    }\nverifiers\n  fix-password-reset-expired-token\n    {\n      \"fixture_id\": \"fix-password-reset-expired-token\",\n      \"mode\": \"contract\",\n      \"description\": \"The confirm endpoint rejects a token issued 31 minutes earlier and leaves the password unchanged.\",\n      \"verifies\": [\n        \"ac-password-reset-3\",\n        \"api-password-reset-confirm\"\n      ],\n      \"input\": {\n        \"method\": \"POST\",\n        \"path\": \"/v1/password-resets/tok-fixture-expired\",\n        \"body\": {\n          \"new_password\": \"N3w-Passw0rd!\"\n        }\n      },\n      \"expected\": {\n        \"status\": 410,\n        \"body\": {\n          \"error\": \"token-expired\"\n        }\n      },\n      \"tag_ref\": {\n        \"id\": \"cn:core:tag:critical-path\",\n        \"kind\": \"tag\",\n        \"version\": \"1.0.0\"\n      },\n      \"expects\": [\n        \"err-password-reset-confirm-token-expired\"\n      ]\n    }\n  fix-password-reset-reused-token\n    {\n      \"fixture_id\": \"fix-password-reset-reused-token\",\n      \"mode\": \"contract\",\n      \"description\": \"The confirm endpoint rejects a token that already changed a password, even within 30 minutes.\",\n      \"verifies\": [\n        \"inv-reset-token-single-use\"\n      ],\n      \"input\": {\n        \"method\": \"POST\",\n        \"path\": \"/v1/password-resets/tok-fixture-used\",\n        \"body\": {\n          \"new_password\": \"N3w-Passw0rd!\"\n        }\n      },\n      \"expected\": {\n        \"status\": 410,\n        \"body\": {\n          \"error\": \"token-expired\"\n        }\n      },\n      \"tag_ref\": {\n        \"id\": \"cn:core:tag:critical-path\",\n        \"kind\": \"tag\",\n        \"version\": \"1.0.0\"\n      },\n      \"expects\": [\n        \"err-password-reset-confirm-token-expired\"\n      ]\n    }\n  ver-password-reset-expired-token\n    {\n      \"verification_id\": \"ver-password-reset-expired-token\",\n      \"verifies\": [\n        \"fix-password-reset-expired-token\"\n      ],\n      \"stage\": \"dev\",\n      \"commands\": [\n        \"npx vitest run tests/contract/password-reset-confirm.test.ts -t \\\"expired token\\\"\"\n      ],\n      \"output_guard\": \"expired token .*passed\"\n    }\nuniversal\n  term-reset-token\n    {\n      \"term_id\": \"term-reset-token\",\n      \"term\": \"reset token\",\n      \"definition\": \"A single-use secret, sent by email, that authorises one password change for one account until it expires.\",\n      \"term_ref\": {\n        \"id\": \"cn:project:term:reset-token\",\n        \"kind\": \"term\",\n        \"version\": \"1.0.0\"\n      }\n    }\n  rule-contract-tests-on-every-pr\n    {\n      \"rule_id\": \"rule-contract-tests-on-every-pr\",\n      \"scope\": \"in\",\n      \"text\": \"Every pull request runs the contract test suite before merge.\",\n      \"derives_from\": [\n        \"contract-tests\"\n      ]\n    }\n  rule-security-review-of-token-handling\n    {\n      \"rule_id\": \"rule-security-review-of-token-handling\",\n      \"scope\": \"in\",\n      \"enforcer\": \"review\",\n      \"text\": \"A person reviews every change to reset-token handling before release.\",\n      \"derives_from\": [\n        \"risk-reset-link-takeover\"\n      ]\n    }\n  rule-spec-check-on-every-pr\n    {\n      \"rule_id\": \"rule-spec-check-on-every-pr\",\n      \"scope\": \"in\",\n      \"text\": \"Every pull request passes the spec merge check.\",\n      \"derives_from\": [\n        \"risk-reset-link-takeover\"\n      ],\n      \"cli_command\": \"spec-check\"\n    }\n  15_scaffold.json\n    (content not on the graph)\nambiguity report   none outside the pack"
+ }
+}

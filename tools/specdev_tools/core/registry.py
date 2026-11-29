@@ -211,7 +211,7 @@ def get_shared_registry(repo_root: str, spec_root: Optional[str] = None) -> Sche
         base = _toolkit_registry(key, repo_root)
         if spec_root is None:
             return base
-        found = find_host_schemas(spec_root, base.map)
+        found = find_host_schemas(spec_root, base.store)  # the documents: a $ref into a toolkit schema is judged (as by step 13)
         if not found.accepted:
             return base
         host_key = (key, os.path.realpath(spec_root))

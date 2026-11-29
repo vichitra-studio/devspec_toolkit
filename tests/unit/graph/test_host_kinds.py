@@ -635,7 +635,7 @@ def _write_schemas(host: Path, schemas: dict[str, dict[str, Any]]) -> None:
         write_json(spec_of(host), place, schema)
 
 
-@pytest.mark.parametrize("shape", ["itself", "two definitions", "another host schema", "through allOf and a condition"])
+@pytest.mark.parametrize("shape", ["itself", "two definitions", "another host schema"])
 def test_a_schema_with_no_annotation_whose_definition_reaches_itself_declares_no_kind(tmp_path: Path, host: Path, shape: str) -> None:
     """On its own it leaves the toolkit's registry as it is; beside the example's extension it adds no file and takes none away."""
     alone = tmp_path / "alone"
@@ -649,6 +649,16 @@ def test_a_schema_with_no_annotation_whose_definition_reaches_itself_declares_no
     after = load_kind_registry(str(ROOT), str(spec_of(host)))
     assert _file_patterns(after) == _file_patterns(before) and [decl.kind for decl in host_kinds(after)] == ["datastore", "table"]
     assert TABLE in graph_of(host).by_id
+
+
+def test_a_schema_whose_definition_reaches_itself_through_allof_is_refused_and_not_read(tmp_path: Path, host: Path) -> None:
+    """DEVSPEC-338: through ``allOf`` (here beside a condition) the definition applies to the same item again and again,
+    below no property or item, so no item can be judged by it: the schema file is refused before any reader walks it.
+    (Until DEVSPEC-338 this shape was accepted as a schema that declares no kind.)"""
+    _write_schemas(host, _plain_groups("through allOf and a condition"))
+    error = refusal(host)
+    assert (error.code, error.owner, error.file) == ("E520", STEP_13, SECOND_SCHEMA_PLACE)
+    assert '"#/$defs/group"' in error.message and "refers to itself through allOf" in error.message, error.message
 
 
 def _group_kind(**more: Any) -> dict[str, Any]:

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 
@@ -21,6 +21,10 @@ class SpecError:
     """The link a finding is about, as ``<field>-><target id>``; part of the identity of a link finding, never printed."""
     route: Optional[tuple[str, str]] = None
     """The seed route a finding is about, as ``(seed id, step)``; the step gate reads it to tell whether an open item about the seed makes the finding wait."""
+    host_roots: Optional[tuple[str, str]] = field(default=None, compare=False, repr=False)
+    """The spec folder and the toolkit folder as a command run from the host root names them (``("spec", "./devspec_toolkit")``),
+    for the command a remediation prints (``json_output``); set by canonical integrity on its E110.  No part of what the
+    finding is (not compared, not hashed, never printed or serialized)."""
 
     def render(self) -> str:
         if self.path:

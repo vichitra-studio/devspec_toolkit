@@ -17,6 +17,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
+from collections.abc import Callable
 from typing import Any
 from urllib.parse import urldefrag, urljoin
 
@@ -48,8 +50,15 @@ def validate_canonical_integrity(
     file of the extensions folder.
 
     *extension_schema_errors* is ``False`` from a caller that also validates each file against its schema
-    (``spec-check``, ``validate-all``): why a file of the extensions folder has no schema to be read by (a wrong
-    ``$schema``, a schema that is not loaded) is said there, once, and is not said again here.
+    (``spec-check``, ``validate-all``): why a file has no schema to be read by (a wrong ``$schema``, a schema that is
+    not found or not loaded) is said there, once, and is not said again here, whatever folder the file is in.  Run
+    alone, this check says it in the words of schema validation (``_load_document_schema``).
+
+    A finding names its file relative to the spec folder (*spec_root*, else *spec_dir*), as the other checks of
+    ``spec-check`` name it (``_place_of``): run on ``<spec>/extensions`` with the spec folder told, a file is named as
+    it is on the spec folder;
+    the ``canonical-autofix`` command of an E210 names the spec folder and the toolkit as it is run from the host root
+    (``_host_names``), and so does the ``canon-accept`` command of an E110 (``SpecError.host_roots``).
     """
     spec_dir_abs = os.path.abspath(spec_dir)
     if not os.path.isdir(spec_dir_abs):
@@ -66,18 +75,18 @@ def validate_canonical_integrity(
     errors: list[SpecError] = list(registry.load_errors)
     known_root = spec_root or spec_dir_abs
     loaded = (known_root, *_try_load_schema_registry(repo_root, known_root))
+    host_names = _once(lambda: _host_names(repo_root, known_root))
     observed: dict[tuple[str, str], dict[str, list[str]]] = {}
     for path in _iter_json_files(spec_dir_abs):
+        rel = _place_of(path, known_root)
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
         except (OSError, json.JSONDecodeError) as exc:
-            rel = os.path.relpath(path, repo_root)
             errors.append(make_error("E520", f"UNRESOLVED_INPUT {rel} invalid_json {exc}"))
             continue
-        rel = os.path.relpath(path, repo_root)
         schema_registry, schema, schema_uri, schema_error = _schema_for(path, rel, data, loaded)
-        if schema_error and (extension_schema_errors or not is_extension_file(path, known_root)):
+        if schema_error and extension_schema_errors:
             errors.append(_owned_by_its_step(schema_error, path, known_root))
         enforce_unresolved_for_doc = enforce_unresolved_semantics and schema_error is None
         errors.extend(
@@ -85,7 +94,7 @@ def validate_canonical_integrity(
                 registry,
                 data,
                 rel,
-                _autofix_folder(path, rel, known_root),
+                host_names,
                 schema=schema,
                 schema_uri=schema_uri,
                 schema_registry=schema_registry,
@@ -121,6 +130,7 @@ def validate_canonical_integrity_file(
 
     *spec_root* is the spec folder whose extension schemas are known beside the toolkit's; without it, the folder
     above the ``extensions`` folder a file of an extension lies in, read from the path alone (``host_schemas.spec_root_for``).
+    A finding names the file relative to that spec folder; with none known, relative to the folder of the file.
     """
     preflight_errors = lint_canon_dirs(
         repo_root,
@@ -133,14 +143,16 @@ def validate_canonical_integrity_file(
     registry = CanonicalRegistry.load(repo_root, canon_dir=canon_dir, project_canon_dir=project_canon_dir)
     errors: list[SpecError] = list(registry.load_errors)
     known_root = spec_root_for(path, spec_root)
+    spec_folder = known_root or os.path.dirname(os.path.abspath(path))
+    rel = _place_of(path, spec_folder)
     loaded = (known_root, *_try_load_schema_registry(repo_root, known_root))
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
-        return [make_error("E520", f"UNRESOLVED_INPUT {path} invalid_json {exc}")]
+        return [make_error("E520", f"UNRESOLVED_INPUT {rel} invalid_json {exc}")]
 
-    schema_registry, schema, schema_uri, schema_error = _schema_for(path, path, data, loaded)
+    schema_registry, schema, schema_uri, schema_error = _schema_for(path, rel, data, loaded)
     if schema_error:
         errors.append(_owned_by_its_step(schema_error, path, known_root))
     enforce_unresolved_for_doc = enforce_unresolved_semantics and schema_error is None
@@ -148,8 +160,8 @@ def validate_canonical_integrity_file(
         _validate_document_integrity(
             registry,
             data,
-            path,
-            _autofix_folder(path, path, known_root),
+            rel,
+            _once(lambda: _host_names(repo_root, spec_folder)),
             schema=schema,
             schema_uri=schema_uri,
             schema_registry=schema_registry,
@@ -157,7 +169,7 @@ def validate_canonical_integrity_file(
         )
     )
     observed: dict[tuple[str, str], dict[str, list[str]]] = {}
-    _collect_observed_semantics(data, observed, path)
+    _collect_observed_semantics(data, observed, rel)
     for (kind, value), cid_paths in observed.items():
         if len(cid_paths) > 1:
             detail = " | ".join(f"{cid}@[{','.join(paths)}]" for cid, paths in sorted(cid_paths.items()))
@@ -199,13 +211,17 @@ def _validate_document_integrity(
     registry: CanonicalRegistry,
     data: Any,
     rel: str,
-    autofix_folder: str,
+    host_names: Callable[[], tuple[str, str]],
     schema: dict[str, Any] | None = None,
     schema_uri: str | None = None,
     schema_registry: SchemaRegistry | None = None,
     enforce_unresolved_semantics: bool = True,
 ) -> list[SpecError]:
-    """The integrity findings of the document *data* of the file shown as *rel*; an E210 names ``canonical-autofix <autofix_folder>``."""
+    """The integrity findings of the document *data* of the file shown as *rel*.
+
+    *host_names* gives the spec folder and the toolkit as named from the host root (``_host_names``): an E210 names
+    ``canonical-autofix <spec> --repo-root <toolkit> --write``, an E110 carries them for its ``canon-accept`` command.
+    """
     errors: list[SpecError] = []
     for ref_path, ref in _collect_canonical_refs(data):
         ref_errors = registry.validate_ref(ref)
@@ -223,6 +239,7 @@ def _validate_document_integrity(
                 file=rel,
                 jq_path=jq,
                 value=ref.get("id") if isinstance(ref, dict) else None,
+                host_roots=host_names() if err.code == "E110" else None,
             ))
 
     declared_ids = _collect_declared_canonical_refs(data)
@@ -234,7 +251,7 @@ def _validate_document_integrity(
             make_error(
                 "E210",
                 f"CROSS_ARTIFACT_DRIFT canonical_refs_used_missing {rel} ids={missing_ids} "
-                f"— run './tools/run_specdev.sh canonical-autofix {autofix_folder} --write' to sync",
+                f"— run './tools/run_specdev.sh canonical-autofix {_autofix_arguments(host_names())} --write' to sync",
                 subcode="CROSS_ARTIFACT_DRIFT",
                 file=rel,
                 jq_path=".canonical_refs_used",
@@ -246,7 +263,7 @@ def _validate_document_integrity(
             make_error(
                 "E210",
                 f"CROSS_ARTIFACT_DRIFT canonical_refs_used_extra {rel} ids={extra_ids} "
-                f"— run './tools/run_specdev.sh canonical-autofix {autofix_folder} --write' to sync",
+                f"— run './tools/run_specdev.sh canonical-autofix {_autofix_arguments(host_names())} --write' to sync",
                 subcode="CROSS_ARTIFACT_DRIFT",
                 file=rel,
                 jq_path=".canonical_refs_used",
@@ -560,16 +577,66 @@ def _norm_semantic(value: str) -> str:
     return " ".join(tokens)
 
 
-def _autofix_folder(path: str, shown: str, known_root: str | None) -> str:
-    """The folder the ``canonical-autofix`` command of an E210 text is run on for the file *path*, written the way *shown* writes the file.
+def _place_of(path: str, spec_folder: str) -> str:
+    """The file *path* as a finding names it: relative to *spec_folder*, ``/``-separated, as the other checks of
+    ``spec-check`` name a file (``schema-validation`` writes its ``file`` so); the name of the file when it lies outside."""
+    from ..graph.gitview import relative_inside
 
-    The folder of the file; for a file of the extensions folder the spec folder above it, so that the command works
-    as written (run on ``<spec>/extensions`` it would take that folder for the spec folder).
+    return relative_inside(spec_folder, path) or os.path.basename(path)
+
+
+def _host_names(repo_root: str, spec_folder: str) -> tuple[str, str]:
+    """The spec folder *spec_folder* and the toolkit *repo_root* as a person names them in a command run from the host
+    root: ``("spec", "./devspec_toolkit")``.
+
+    The host root is the top of the git working tree that holds the spec folder; outside a repository (or when git
+    does not answer) the folder that holds the spec folder, as ``spec-check`` derives it without ``--git-root``
+    (``gitview.host_root_of``).  The toolkit is named by ``toolkit_from_host``: the wrapper ``tools/run_specdev.sh``
+    passes no root, and ``--repo-root`` defaults to the folder it is run from.
     """
-    folder = os.path.dirname(shown)
-    if is_extension_file(path, known_root):
-        folder = os.path.dirname(folder)
-    return folder or "."
+    from ..graph.gitview import GitViewError, git_top_level, host_root_of, relative_inside
+
+    try:
+        host_root = git_top_level(spec_folder) or host_root_of(spec_folder)
+    except GitViewError:
+        host_root = host_root_of(spec_folder)
+    spec_shown = relative_inside(host_root, spec_folder) or os.path.basename(os.path.abspath(spec_folder)) or "."
+    return spec_shown, toolkit_from_host(host_root, repo_root)
+
+
+def _autofix_arguments(names: tuple[str, str]) -> str:
+    """The arguments of the ``canonical-autofix`` command of an E210: ``<spec folder> --repo-root <toolkit>`` (*names*: ``_host_names``).
+
+    The command names the spec folder and not the folder of the file: it walks every file of the spec, and run on
+    ``<spec>/extensions`` it would take that folder for the spec folder.
+    """
+    spec_shown, toolkit = names
+    return f"{shlex.quote(spec_shown)} --repo-root {shlex.quote(toolkit)}"
+
+
+def toolkit_from_host(host_root: str, repo_root: str) -> str:
+    """The toolkit folder *repo_root* as named from *host_root*: ``./<path>`` inside it, ``.`` for the host root itself,
+    its absolute path outside.  The folder that holds the toolkit is resolved and the toolkit keeps its own name, so a
+    toolkit reached through a link inside the host (as a submodule is checked out) is named by that link."""
+    toolkit = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(repo_root))), os.path.basename(os.path.abspath(repo_root)))
+    host = os.path.realpath(host_root)
+    if toolkit == host or os.path.realpath(toolkit) == host:
+        return "."
+    if toolkit.startswith(host.rstrip(os.sep) + os.sep):
+        return "./" + os.path.relpath(toolkit, host).replace(os.sep, "/")
+    return os.path.realpath(repo_root)
+
+
+def _once(make: Callable[[], tuple[str, str]]) -> Callable[[], tuple[str, str]]:
+    """*make*, called at most once: the host names ask git only when an E210 or an E110 needs them."""
+    made: list[tuple[str, str]] = []
+
+    def value() -> tuple[str, str]:
+        if not made:
+            made.append(make())
+        return made[0]
+
+    return value
 
 
 def _owned_by_its_step(schema_error: SpecError, path: str, known_root: str | None) -> SpecError:
@@ -580,10 +647,18 @@ def _owned_by_its_step(schema_error: SpecError, path: str, known_root: str | Non
 
 
 def _try_load_schema_registry(repo_root: str, spec_root: str | None = None) -> tuple[SchemaRegistry | None, str | None]:
+    """The schema registry, or ``None`` and why it could not be loaded (the ``detail`` of the finding)."""
     try:
         return get_shared_registry(repo_root, spec_root), None
     except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-        return None, f"schema_registry_bootstrap_failed detail={exc}"
+        return None, str(exc)
+
+
+def _schema_finding(rel: str, words: str) -> SpecError:
+    """The finding that the file shown as *rel* has no schema to be read by, in the words of schema validation
+    (``validate.validate_file``: ``<file>: <words>``), so that the one said here when this check runs alone is the
+    one ``spec-check`` says."""
+    return make_error("E520", f"{rel}: {words}", file=rel)
 
 
 def _schema_for(
@@ -598,7 +673,7 @@ def _schema_for(
     known_root, schema_registry, registry_error = loaded
     mismatch = schema_uri_problem(path, data, known_root)
     if mismatch:
-        return schema_registry, None, None, make_error("E520", f"UNRESOLVED_INPUT {rel} {mismatch}")
+        return schema_registry, None, None, _schema_finding(rel, mismatch)
     return (schema_registry, *_load_document_schema(schema_registry, data, rel, registry_error))
 
 
@@ -613,20 +688,24 @@ def _load_document_schema(
     schema_uri = data.get("$schema")
     if schema_uri is None:
         return None, None, None
-    if not isinstance(schema_uri, str) or not schema_uri.strip():
-        return None, None, make_error("E520", f"UNRESOLVED_INPUT {rel} invalid_schema_uri")
+    if not isinstance(schema_uri, str):
+        return None, None, _schema_finding(rel, f"invalid_schema_uri_type expected=str got={type(schema_uri).__name__}")
+    if not schema_uri.strip():
+        return None, None, _schema_finding(rel, "missing_schema_uri")
     normalized_schema_uri = schema_uri.strip()
     if schema_registry is None:
         detail = schema_registry_error or "unknown"
-        return None, normalized_schema_uri, make_error("E520", f"UNRESOLVED_INPUT {rel} schema_registry_bootstrap_failed uri={normalized_schema_uri} detail={detail}")
+        return None, normalized_schema_uri, _schema_finding(rel, f"schema_registry_bootstrap_failed detail={detail}")
     try:
         schema = schema_registry.load(normalized_schema_uri)
-    except FileNotFoundError as exc:
-        return None, normalized_schema_uri, make_error("E520", f"UNRESOLVED_INPUT {rel} schema_not_found uri={normalized_schema_uri} detail={exc}")
-    except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
-        return None, normalized_schema_uri, make_error("E520", f"UNRESOLVED_INPUT {rel} schema_load_failed uri={normalized_schema_uri} detail={exc}")
+    except OSError as exc:
+        return None, normalized_schema_uri, _schema_finding(rel, f"schema_not_found uri={normalized_schema_uri} detail={exc}")
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        return None, normalized_schema_uri, _schema_finding(rel, f"schema_json_decode_failed uri={normalized_schema_uri} detail={exc}")
+    except (ValueError, TypeError) as exc:
+        return None, normalized_schema_uri, _schema_finding(rel, f"schema_load_failed uri={normalized_schema_uri} detail={exc}")
     if not isinstance(schema, dict):
-        return None, normalized_schema_uri, make_error("E520", f"UNRESOLVED_INPUT {rel} schema_invalid_root uri={normalized_schema_uri}")
+        return None, normalized_schema_uri, _schema_finding(rel, f"schema_invalid_root uri={normalized_schema_uri}")
     return schema, normalized_schema_uri, None
 
 

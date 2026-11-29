@@ -69,7 +69,7 @@ from .validators import (
 
 
 from ..core.step_paths import EXTENSION_STEP, get_step_from_path, is_extension_file, refine_impl_context_substep
-from .validators.step_13 import data_file_errors, folder_errors_of_a_walk, schema_file_errors
+from .validators.step_13 import data_file_errors, folder_errors_of_a_walk, is_left_at_the_old_place, schema_file_errors
 from .validators.step_16 import is_legacy_closed_plan
 
 
@@ -125,6 +125,8 @@ def validate_file(
         spoken_for = data_file_errors(repo_root, host_root, os.path.basename(path)) if schema_spec_root is not None else []
         if spoken_for:
             return spoken_for
+    if schema_spec_root is not None and is_left_at_the_old_place(schema_spec_root, path):
+        return []  # in a walk of the folder the manifest's entry says the move of this file (DEVSPEC-340), once
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)

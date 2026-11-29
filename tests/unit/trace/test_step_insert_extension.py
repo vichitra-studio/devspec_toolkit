@@ -1,0 +1,99 @@
+"""``json insert --step 13 .<section>`` into a data file of an extension (DEVSPEC-341, scenario 3).
+
+The collection is found among the data files of the extensions of the spec when exactly one declares it (by the kinds
+of its schema): the item is inserted there and the lock entries of its links are written, as ``--step`` does for every
+other step.  Two data files with that collection: refused, naming both and ``json insert spec/extensions/<file>``.
+The manifest's own collections are found as before.
+"""
+from __future__ import annotations
+
+import copy
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from integration._step_gate_support import run_split
+from specdev_tools.trace.lockfile import read_lock
+from unit.graph._extension import (
+    DATA_PLACE, DATASTORE, MANIFEST, SCHEMA_PLACE, SECOND_DATA_PLACE, accept_links, add_second, edit, extension_host, read,
+    second_schema,
+)
+from unit.trace._lock_support import ROOT
+
+NEW_TABLE = "tbl-reset-audit"
+FR = "fr-password-reset"
+
+
+@pytest.fixture
+def host(tmp_path: Path) -> Path:
+    found = extension_host(tmp_path / "host")
+    accept_links(found)
+    return found
+
+
+def _insert(capsys: pytest.CaptureFixture[str], host: Path, path: str, item: dict[str, Any]) -> tuple[int, str]:
+    spec = host / "spec"
+    code, out, err = run_split(
+        capsys, "json", "insert", "--step", "13", path, json.dumps(item),
+        "--repo-root", str(ROOT), "--spec-root", str(spec), "--git-root", str(host),
+    )
+    return code, out + err
+
+
+def _new_table(host: Path) -> dict[str, Any]:
+    table = copy.deepcopy(read(host, DATA_PLACE)["tables"][0])
+    table.update(table_id=NEW_TABLE, name="password_reset_audit", description="Each use of a reset token, kept for the audit.")
+    table.pop("verified_by", None)
+    table.update(derives_from=[FR], part_of=[DATASTORE])
+    return table
+
+
+def _held(host: Path, holder: str) -> set[tuple[str, str]]:
+    return {(entry.field, entry.target) for entry in read_lock(str(host / "spec")).entries if entry.source == holder}
+
+
+def test_a_section_of_the_one_data_file_that_declares_it_takes_the_item_and_its_links_are_locked(
+    capsys: pytest.CaptureFixture[str], host: Path,
+) -> None:
+    before = len(read(host, DATA_PLACE)["tables"])
+    code, said = _insert(capsys, host, ".tables", _new_table(host))
+    assert code == 0, said
+    tables = read(host, DATA_PLACE)["tables"]
+    assert len(tables) == before + 1 and tables[-1]["table_id"] == NEW_TABLE, tables
+    assert _held(host, NEW_TABLE) == {("derives_from", FR), ("part_of", DATASTORE)}
+    assert NEW_TABLE not in json.dumps(read(host, MANIFEST))
+
+
+def test_the_manifest_keeps_its_own_collections(capsys: pytest.CaptureFixture[str], host: Path) -> None:
+    """Also when a data file declares the same section: the file of the step comes first, as before."""
+    edit(host, SCHEMA_PLACE, lambda schema: schema["properties"].update(ambiguities={"$ref": "vc:core:collections#ambiguityList"}))
+    item = {"id": "amb-audit-retention", "description": "How long is the audit of a reset kept?", "about": [FR]}
+    code, said = _insert(capsys, host, ".ambiguities", item)
+    assert code == 0, said
+    assert item in read(host, MANIFEST).get("ambiguities", []) and "ambiguities" not in read(host, DATA_PLACE)
+
+
+def _second_with_tables(host: Path) -> None:
+    schema = second_schema()
+    schema["properties"]["tables"] = schema["properties"].pop("caches")
+    add_second(host, schema)
+    edit(host, SECOND_DATA_PLACE, lambda data: data.update(tables=data.pop("caches")))
+
+
+def test_two_data_files_with_the_section_are_refused_naming_both(capsys: pytest.CaptureFixture[str], host: Path) -> None:
+    _second_with_tables(host)
+    before = (host / "spec" / DATA_PLACE).read_text(encoding="utf-8"), (host / "spec" / SECOND_DATA_PLACE).read_text(encoding="utf-8")
+    code, said = _insert(capsys, host, ".tables", _new_table(host))
+    assert code != 0 and "E767" in said, said
+    assert DATA_PLACE in said and SECOND_DATA_PLACE in said, said
+    assert f"json insert spec/{DATA_PLACE} .tables" in said and f"json insert spec/{SECOND_DATA_PLACE} .tables" in said, said
+    after = (host / "spec" / DATA_PLACE).read_text(encoding="utf-8"), (host / "spec" / SECOND_DATA_PLACE).read_text(encoding="utf-8")
+    assert after == before
+
+
+def test_a_section_nobody_declares_names_the_sections_of_the_data_files_too(capsys: pytest.CaptureFixture[str], host: Path) -> None:
+    code, said = _insert(capsys, host, ".nothing", {"id": "x"})
+    assert code != 0 and "step 13 has no node collection .nothing" in said, said
+    assert ".extensions (extension)" in said and f".tables (table, in {DATA_PLACE})" in said, said

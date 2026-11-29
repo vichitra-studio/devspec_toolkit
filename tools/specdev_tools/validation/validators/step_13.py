@@ -85,7 +85,7 @@ def _extension_file_errors(extensions: list[Any], toolkit_root: str, spec_root: 
         registry = get_shared_registry(toolkit_root, spec_root)
     except (OSError, ValueError, TypeError):  # the toolkit's own registry cannot be read: every file reports that
         return []
-    found = find_host_schemas(spec_root, toolkit.map)
+    found = find_host_schemas(spec_root, toolkit.store)
     errors: list[SpecError] = []
     declared: set[str] = set()
     for index, ext in enumerate(extensions):
@@ -108,7 +108,7 @@ def _extension_file_errors(extensions: list[Any], toolkit_root: str, spec_root: 
             errors.append(make_error(
                 "E520",
                 f"Extension '{ext_id}' has no file: expected {data_file_of(ext_id)} "
-                f"(its \"$schema\" is \"{uri_of(ext_id)}\")",
+                f"(its \"$schema\" is \"{uri_of(ext_id)}\"){_left_at_the_old_place(spec_root, ext_id)}",
                 **place,
             ))
     for name, reason in found.refused.items():
@@ -117,6 +117,35 @@ def _extension_file_errors(extensions: list[Any], toolkit_root: str, spec_root: 
         if extension_id_of(name) not in declared:
             errors.append(_undeclared_file_error(name))
     return errors
+
+
+def _left_at_the_old_place(spec_root: str, ext_id: str) -> str:
+    """The move to make when the data file of the declared extension *ext_id* lies at the top of the spec folder, where
+    1.1.1 kept it (``<spec_root>/ext_01_database.json``); ``""`` when no file lies there, or when the file there names
+    the schema of another extension (``schema_uri_problem`` tells that file where it belongs)."""
+    name = stem_of(ext_id) + DATA_SUFFIX
+    document = read_json_object(os.path.join(spec_root, name))
+    named = document.get("$schema") if document is not None else None
+    if document is None or (named is not None and (not isinstance(named, str) or named.strip() != uri_of(ext_id))):
+        return ""
+    return (
+        f"; the file {name} at the top of the spec folder, where 1.1.1 kept it, is that file: "
+        f"move it to {data_file_of(ext_id)}, next to its schema {schema_file_of(ext_id)}"
+    )
+
+
+def is_left_at_the_old_place(spec_root: str, path: str) -> bool:
+    """Whether *path* is the data file of an extension the manifest of *spec_root* declares, left at the top of the spec
+    folder where 1.1.1 kept it while ``extensions/`` has none: the entry's finding says the move (``_left_at_the_old_place``)
+    and so speaks for the file."""
+    folder, name = os.path.split(os.path.abspath(path))
+    ext_id = extension_id_of(name)
+    if ext_id is None or name.endswith(SCHEMA_SUFFIX) or not same_folder(folder, spec_root):
+        return False
+    if os.path.isfile(os.path.join(spec_root, EXTENSIONS_DIR_NAME, name)):
+        return False
+    declared = _declared_ids(spec_root)
+    return declared is not None and ext_id in declared and bool(_left_at_the_old_place(spec_root, ext_id))
 
 
 def _refused_schema_error(name: str, reason: str) -> SpecError:
@@ -163,8 +192,20 @@ def data_file_errors(toolkit_root: str, spec_root: str, name: str) -> list[SpecE
         return []
     if extension_id not in declared:
         return stamp_file_owner([_undeclared_file_error(name)], EXTENSION_STEP)
-    schema_name = stem_of(extension_id) + SCHEMA_SUFFIX if extension_id else None
-    refused = find_host_schemas(spec_root, get_shared_registry(toolkit_root).map).refused if schema_name else {}
+    return refused_schema_errors(toolkit_root, spec_root, name)
+
+
+def refused_schema_errors(toolkit_root: str, spec_root: str, name: str) -> list[SpecError]:
+    """The finding of the schema file of the data file *name* of ``<spec_root>/extensions`` when that schema is refused, owned by step 13; nothing else.
+
+    The answer of a walk of the folder for the data file of a refused schema (``data_file_errors``): the data file is
+    judged by no schema, and why is said of its schema file.  The caller has loaded the toolkit's registry.
+    """
+    extension_id = extension_id_of(name)
+    if extension_id is None or name.endswith(SCHEMA_SUFFIX):
+        return []
+    schema_name = stem_of(extension_id) + SCHEMA_SUFFIX
+    refused = find_host_schemas(spec_root, get_shared_registry(toolkit_root).store).refused
     if schema_name in refused:
         return stamp_file_owner([_refused_schema_error(schema_name, refused[schema_name])], EXTENSION_STEP)
     return []
@@ -177,7 +218,7 @@ def schema_file_errors(toolkit_root: str, spec_root: str, name: str) -> list[Spe
     loaded as a schema), nothing for an accepted schema.  For ``specdev validate <schema file>``: a schema file is no
     spec artifact, so no per-file check applies to it.  The caller has loaded the toolkit's registry.
     """
-    found = find_host_schemas(spec_root, get_shared_registry(toolkit_root).map)
+    found = find_host_schemas(spec_root, get_shared_registry(toolkit_root).store)
     if name in found.refused:
         errors = [_refused_schema_error(name, found.refused[name])]
     elif name in found.schema_files and extension_id_of(name) is None:

@@ -684,9 +684,11 @@ def test_a_canonical_ref_the_data_file_does_not_list_is_e210_and_the_command_of_
     assert named is not None, text
     words = shlex.split(named.group(1))
     assert words[0].endswith("run_specdev.sh") and words[1] == "canonical-autofix" and "--write" in words, words
-    assert (ROOT / words[2]).resolve() == (host / "spec").resolve(), words  # S1: the folder of the text is the spec folder, not <spec>/extensions
-    # As written, but for --write: the wrapper is `specdev`, and the path of the text is relative to the toolkit's folder.
-    monkeypatch.chdir(ROOT)
+    assert (host / words[2]).resolve() == (host / "spec").resolve(), words  # S1: the folder of the text is the spec folder, not <spec>/extensions
+    assert words[3:5] == ["--repo-root", str(ROOT)], words  # the toolkit as named from the host root: outside it, its path
+    # As written, but for --write: the wrapper is `specdev`, and the path of the text is the spec folder from the host
+    # root (DEVSPEC-336); the text names the toolkit too, so the command runs as it is printed.
+    monkeypatch.chdir(host)
     before = (host / FOLDER / DATA_NAME).read_text(encoding="utf-8")
     code, out, err = run_split(capsys, *("--dry-run" if word == "--write" else word for word in words[1:]))
     assert code == 0, out + err
@@ -922,12 +924,14 @@ def test_a_data_file_left_at_its_1_1_1_place_is_told_where_it_belongs_and_the_en
     shutil.move(str(host / FOLDER / DATA_NAME), str(host / "spec" / DATA_NAME))
     added = _added(_findings(capsys, host), plain_findings)
     texts = _texts(added)
-    moved = [text for text in texts if f"spec/{DATA_NAME}" in text and URI in text]
-    assert moved != [] and all(DATA_PLACE in text and "write that file" not in text.lower() for text in moved), texts
+    # DEVSPEC-340: one finding, the entry's, that names the file at the old place and the move; the file has no line of its own
+    moved = [text for text in texts if f"the file {DATA_NAME} at the top of the spec folder" in text and URI in text]
+    assert len(moved) == 1 and all(f"move it to {DATA_PLACE}" in text and "write that file" not in text.lower() for text in moved), texts
     assert not any("--spec-root" in text for text in moved), moved  # S1: that sentence is for a folder called extensions only
+    assert not any(f"spec/{DATA_NAME}:" in text for text in texts), texts
     no_file = [finding for finding in added if "ext-01-database" in finding["message"] and "has no file" in finding["message"]]
     assert [(finding["code"], finding.get("owner")) for finding in no_file] == [("E520", STEP_13)], texts
-    assert DATA_PLACE in no_file[0]["message"]
+    assert DATA_PLACE in no_file[0]["message"] and no_file[0]["message"] in moved
     assert not any("schema_not_found" in text or "tools/schema_registry.json" in text for text in texts), texts
 
 
@@ -1285,7 +1289,7 @@ def test_validate_all_on_the_extensions_folder_says_of_a_spec_with_no_manifest_w
     assert [line for line in on_folder if "to declare it" in line] == undeclared, on_folder
     assert _validate_all_lines(capsys, host / FOLDER, "to declare it") == []
     told = _validate_all_lines(capsys, host / FOLDER, "schema_uri_mismatch")
-    assert len(told) == 2 and all("--spec-root" in line for line in told), told
+    assert len(told) == 1 and all("--spec-root" in line for line in told), told  # by schema validation, once (DEVSPEC-344)
     for roots in ((), named):
         code, _out, _err = run_split(capsys, "validate-all", str(host / FOLDER), "--repo-root", str(ROOT), *roots)
         assert code == 1, roots
