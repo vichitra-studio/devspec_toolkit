@@ -3234,3 +3234,49 @@ changes:
     breaking: false
     migration:
       action: none
+
+  - type: fix
+    description: >
+      Extensions (DEVSPEC-245), what an author with only the texts found. The
+      UNBOUND finding of a verifier says which of three facts holds (it has no
+      binding; none of its bindings proves the obligation; the binding that
+      names it is below the stage the obligation needs) and gives a verify
+      bind command the tool accepts, or, where no bind can help, points to
+      specdev node. A refused extension schema file is one finding on that
+      file, also from stale, node and status: its data file is not checked
+      and the graph is not built until it is corrected. A stray file of
+      spec/extensions is one finding that says how to declare or rename it.
+      The packs 16a, 16b and 16c list a nested obligation with the items that
+      hold it, and an obligation of another extension that an obligation of
+      the pack links to. E348 and E745 for a kind with no verified_by name its
+      schema file.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      The open tickets of the extension work (DEVSPEC-336 to 344). An
+      extension schema whose definition reaches itself through allOf, anyOf,
+      oneOf, not, if, then, else or dependentSchemas, in one file or across
+      two, is refused with one step-13 finding that names the definition, and
+      every command ends; a "$ref" that resolves to nothing is refused on the
+      schema file, whether or not data reaches it; a data file left at the
+      1.1.1 place is one step-13 finding that blocks the step gate and names
+      the move. specdev json insert creates an array the file's schema
+      declares and the file does not hold yet (by path, by id and as an
+      insert op of --batch); json insert --step 13 .<section> finds the one
+      data file whose schema declares the section; the first entry of a
+      none-required manifest is refused with why and with the batch patch and
+      the attest that run as printed. A task criterion that refines several
+      nodes is proven when each refined node is proven by the listed
+      verifiers that can prove it (one rule with E745), where it was asked of
+      every verifier for every node. Every member of a pack row names the
+      node that holds it. Canonical integrity names a file relative to the
+      spec folder, says a schema finding once, and its E210 canonical-autofix
+      and E110 canon-accept commands name the folders as seen from the host
+      root. W614 is not given for an extension file, and for a host file no
+      toolkit schema judges it says what a host can do.
+    breaking: false
+    migration:
+      action: none

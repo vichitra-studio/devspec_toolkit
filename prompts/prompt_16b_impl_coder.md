@@ -99,7 +99,7 @@ Field shape is `vc:core:collections#ambiguityItem` (`schema/core/collections.sch
 - **10_governance.json**: Commit message conventions and PR rules that govern how implementation changes are submitted and reviewed
 - **11_redteam.json**: Threat model findings used to ensure security-sensitive code paths have appropriate hardening and no known threat goes unaddressed
 - **12_ci_gates.json**: CI gate definitions and lint/type-check requirements that code changes must satisfy before the gate passes
-- **13_extension_manifest.json**: The extensions the host declares, used to verify that the code satisfies the obligations of their data files (`spec/extensions/ext_NN_<topic>.json`) that the pack lists under `obligations` (a nested one with the items that hold it in brackets), read with the nodes under `extension context`: the context nodes they link to and the obligations of extensions they link to
+- **13_extension_manifest.json**: The extensions the host declares, used to verify that the code satisfies the obligations of their data files (`spec/extensions/ext_NN_<topic>.json`) that the pack lists under `obligations` (each one another node holds, a nested item or a criterion of an FR, with the nodes that hold it in brackets), read with the nodes under `extension context`: the context nodes they link to and the obligations of extensions they link to
 - **14_roadmap.json**: Milestone scope and task decomposition used to verify that implementation stays within the current milestone's boundaries
 - **15_scaffold.json**: existing scaffold structure to build on; directory layout and stub files that provide the starting point for implementation
 

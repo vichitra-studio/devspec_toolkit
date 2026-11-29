@@ -142,7 +142,7 @@ A second case is owned by step 10: a rule whose `cli_command` is not a command o
 
 **Trigger**: Fired by the canonical-integrity check when an artifact's `canonical_refs_used[]` array drifts from the canonical references actually present in the document body. Three subcodes: `canonical_refs_used_missing` (a canonical ID is referenced in the body but absent from `canonical_refs_used[]`), `canonical_refs_used_extra` (an ID is listed in `canonical_refs_used[]` but not used in the body), and `unresolved_canonical_semantic` (a semantic field carries a value with no resolved canonical ref).
 
-**Resolution**: For the `canonical_refs_used_*` subcodes, run `./tools/run_specdev.sh canonical-autofix <spec folder> --write` to sync `canonical_refs_used[]` with the body. For `unresolved_canonical_semantic`, supply the missing canonical reference (declare it in `canonical_proposals` and run `canon-accept`, or correct the semantic value). A proposal's `source_field` suppresses the finding in either form, `terms[*].term` or `terms[3].term`.
+**Resolution**: For the `canonical_refs_used_*` subcodes, run the command the message prints, `./tools/run_specdev.sh canonical-autofix <spec folder> --repo-root <toolkit folder> --write` (both folders as seen from the host root; the file of the finding is named relative to the spec folder), to sync `canonical_refs_used[]` with the body. For `unresolved_canonical_semantic`, supply the missing canonical reference (declare it in `canonical_proposals` and run `canon-accept`, or correct the semantic value). A proposal's `source_field` suppresses the finding in either form, `terms[*].term` or `terms[3].term`.
 
 **Promotable**: No — error-only; there is no `W210` counterpart.
 
@@ -814,7 +814,11 @@ Printed: `W589 <anchor file>: ANCHOR_MILESTONE_MISSCHEMAED: 'ms_wrong.json' in i
 
 **Trigger**: R004 — a host spec file has an array of dict items bearing an `*_id` (or `id`) field that is not declared in the registry as a known `(basename, array_path)` pair — a novel array the generator doesn't yet know about.
 
-**Resolution**: If the array should be tracked (e.g. for cross-step ID validation), add it to the registry source and run `specdev registry-generate`. If it's intentionally untracked free-form data, no action is required — R004 is advisory (WARNING, not ERROR) precisely because the generator may not yet cover every new array shape.
+**Not given** for a file whose `$schema` names an extension (`vc:ext-NN-<topic>`), wherever it lies: its kinds are the host's, and step 13 reports a data file at the wrong place.
+
+**In a host**, for a file no toolkit schema judges, the message says what a host can do: `No toolkit schema judges <file> (its "$schema" "<uri>" names no schema of the toolkit), so it is not the file of a step: move it out of the spec folder, or declare it as an extension of step 13 (its schema and data file in the extensions folder of the spec, its entry in 13_extension_manifest.json).` (`it has no "$schema"` when it has none).
+
+**Resolution** (a step file, or a file a toolkit schema judges: work on the toolkit): If the array should be tracked (e.g. for cross-step ID validation), add it to the registry source and run `specdev registry-generate`. If it's intentionally untracked free-form data, no action is required — R004 is advisory (WARNING, not ERROR) precisely because the generator may not yet cover every new array shape.
 
 **Promotable**: No (warning only).
 
