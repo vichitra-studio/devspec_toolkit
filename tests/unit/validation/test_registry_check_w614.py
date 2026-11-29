@@ -74,3 +74,10 @@ def test_a_file_a_toolkit_schema_judges_keeps_the_toolkit_advice(spec: Path) -> 
     document["widgets"] = [{"widget_id": "w-1"}]
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     assert _w614(spec, "04_fr_list.json") == [f"R004 UNREGISTERED_ARRAY 04_fr_list.json:.widgets (kind=widget). {TOOLKIT_ADVICE}"]
+
+
+def test_a_file_that_is_no_step_file_and_names_a_toolkit_schema_keeps_the_toolkit_advice(spec: Path) -> None:
+    """Its ``$schema`` is a toolkit schema's: the toolkit judges it, so the advice is the toolkit's procedure, not a host's."""
+    schema = json.loads((spec / "04_fr_list.json").read_text(encoding="utf-8"))["$schema"]
+    _write(spec, "notes.json", {"$schema": schema, "widgets": [{"widget_id": "w-1"}]})
+    assert _w614(spec, "notes.json") == [f"R004 UNREGISTERED_ARRAY notes.json:.widgets (kind=widget). {TOOLKIT_ADVICE}"]

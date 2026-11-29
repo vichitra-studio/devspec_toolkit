@@ -268,3 +268,85 @@ def test_a_schema_that_refers_to_a_loop_of_another_file_only_is_not_refused_for_
     }), encoding="utf-8")
     found = _found(spec)
     assert list(found.refused) == [SECOND] and list(found.accepted) == [URI], found.refused
+
+
+# --- what the mutation of the checks found untested (DEVSPEC-338, DEVSPEC-339) -----------------------------------------
+
+LOOPS: dict[str, Change] = {
+    # a definition that reaches itself in place, named another way than by a JSON pointer
+    "through an $anchor": lambda schema: schema.update({"$defs": {"named": {"$anchor": "named", "type": "object", "allOf": [{"$ref": "#named"}]}}}),
+    "the whole file through #": lambda schema: schema.setdefault("allOf", []).append({"$ref": "#"}),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LOOPS))
+def test_a_loop_through_an_anchor_or_the_whole_file_is_refused(tmp_path: Path, case: str) -> None:
+    found = _found(_spec(tmp_path / "spec", LOOPS[case]))
+    assert found.accepted == {} and list(found.refused) == [SCHEMA_NAME], found.refused
+    reason = found.refused[SCHEMA_NAME]
+    assert "refers to itself through allOf" in reason, reason
+    assert ('"#"' in reason) if case.startswith("the whole file") else (f'"{NAMED}"' in reason), reason
+
+
+def test_a_loop_across_two_files_that_have_no_ref_of_their_own_is_refused_in_each(tmp_path: Path) -> None:
+    """Each file names only the other: the loop is found though neither has a ``$ref`` into itself."""
+    spec = _spec(tmp_path / "spec")
+    path = spec / "extensions" / SCHEMA_NAME
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    schema["$defs"] = {"a": {"type": "object", "allOf": [{"$ref": "vc:ext-02-cache#/$defs/b"}]}}
+    path.write_text(json.dumps(schema), encoding="utf-8")
+    (spec / "extensions" / SECOND).write_text(json.dumps({
+        "$id": "vc:ext-02-cache", "type": "object", "$defs": {"b": {"type": "object", "allOf": [{"$ref": f"{URI}#/$defs/a"}]}},
+    }), encoding="utf-8")
+    found = _found(spec)
+    assert found.accepted == {} and sorted(found.refused) == [SCHEMA_NAME, SECOND], found.refused
+
+
+POINTERS_TO_NOTHING: dict[str, tuple[Change, str]] = {
+    # a JSON pointer past what is there, where the walk of the file reads a list or a map by a number
+    "an index past the end of a list": (
+        lambda schema: (schema.update({"$defs": {"one": {"allOf": [{"type": "object"}]}}}),
+                        _item(schema)["properties"].update(extra={"$ref": "#/$defs/one/allOf/1"})),
+        "#/$defs/one/allOf/1",
+    ),
+    "a number a map does not have": (
+        lambda schema: (schema.update({"$defs": {"one": {"type": "object"}}}), _item(schema)["properties"].update(extra={"$ref": "#/$defs/0"})),
+        "#/$defs/0",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(POINTERS_TO_NOTHING))
+def test_a_pointer_past_what_is_there_is_refused_as_resolving_to_nothing(tmp_path: Path, case: str) -> None:
+    change, pointer = POINTERS_TO_NOTHING[case]
+    found = _found(_spec(tmp_path / "spec", change))
+    assert found.accepted == {} and list(found.refused) == [SCHEMA_NAME], found.refused
+    assert f"resolves to nothing at /properties/tables/items/properties/extra/$ref" in found.refused[SCHEMA_NAME], found.refused
+    assert f"this file has nothing at {pointer}" in found.refused[SCHEMA_NAME], found.refused
+
+
+def test_the_words_of_a_miss_say_whose_place_has_nothing_and_count_the_others(tmp_path: Path) -> None:
+    """A pointer of this file, a pointer of another schema and a URI no schema has are three different causes."""
+    def change(schema: dict[str, Any]) -> None:
+        _item(schema)["properties"].update(
+            one={"$ref": "#/$defs/missing"}, two={"$ref": "vc:core:atoms#/$defs/nothing"}, three={"$ref": "vc:no-such-schema"},
+        )
+
+    reason = _found(_spec(tmp_path / "spec", change)).refused[SCHEMA_NAME]
+    assert "this file has nothing at #/$defs/missing" in reason, reason
+    assert "; 2 more \"$ref\" of this file resolve to nothing" in reason, reason
+    single = _found(_spec(tmp_path / "single", lambda schema: _item(schema)["properties"].update(two={"$ref": "vc:core:atoms#/$defs/nothing"})))
+    said = single.refused[SCHEMA_NAME]
+    assert 'the schema "vc:core:atoms" has nothing at #/$defs/nothing' in said and "more" not in said, said
+    other = _found(_spec(tmp_path / "other", lambda schema: _item(schema)["properties"].update(three={"$ref": "vc:no-such-schema"})))
+    assert 'no schema has the URI "vc:no-such-schema", in the toolkit or in the extensions folder' in other.refused[SCHEMA_NAME], other.refused
+
+
+def test_a_ref_below_a_nested_id_is_read_against_that_id(tmp_path: Path) -> None:
+    """``#/$defs/x`` inside a schema with its own ``$id`` names the ``x`` of that schema (the validator's reading), not of the file."""
+    def change(schema: dict[str, Any]) -> None:
+        schema["$defs"] = {"part": {"$id": "vc:ext-01-database-part", "$defs": {"x": {"type": "string"}}, "properties": {"y": {"$ref": "#/$defs/x"}}}}
+        _item(schema)["properties"].update(part={"$ref": "vc:ext-01-database-part"})
+
+    found = _found(_spec(tmp_path / "spec", change))
+    assert list(found.accepted) == [URI] and found.refused == {}, found.refused

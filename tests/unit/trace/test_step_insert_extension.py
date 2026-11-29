@@ -97,3 +97,11 @@ def test_a_section_nobody_declares_names_the_sections_of_the_data_files_too(caps
     code, said = _insert(capsys, host, ".nothing", {"id": "x"})
     assert code != 0 and "step 13 has no node collection .nothing" in said, said
     assert ".extensions (extension)" in said and f".tables (table, in {DATA_PLACE})" in said, said
+
+
+def test_a_collection_of_another_step_is_no_collection_of_step_13(capsys: pytest.CaptureFixture[str], host: Path) -> None:
+    """``--step 13 .functional_requirements`` names the collection of step 04: refused, and the manifest is not written."""
+    before = (host / "spec" / MANIFEST).read_text(encoding="utf-8")
+    code, said = _insert(capsys, host, ".functional_requirements", {"id": "fr-x", "title": "x"})
+    assert code != 0 and "step 13 has no node collection .functional_requirements" in said, said
+    assert (host / "spec" / MANIFEST).read_text(encoding="utf-8") == before

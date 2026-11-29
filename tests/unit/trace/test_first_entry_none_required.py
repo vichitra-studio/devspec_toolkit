@@ -133,3 +133,18 @@ def test_any_other_schema_refusal_of_an_insert_keeps_its_words(capsys: pytest.Ca
     code, said = _insert(capsys, host, wrong)
     assert code != 0 and said.startswith("E767 Write refused: this edit introduces schema violation(s):"), said
     assert "none-required" not in said, said
+
+
+def test_the_labels_of_the_way_out_keep_those_the_manifest_lists_and_add_the_entrys_once(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    """``canonical_refs_used`` after the write lists every label the manifest already lists, and the entry's label once."""
+    host = _host(tmp_path / "host", with_files=True)
+    entry = _declared_entry()
+    other = {"id": "cn:core:governance_label:advisory", "kind": "governance_label", "version": "^1.0.0"}
+    for listed, expected in (([other], [other, entry["governance_label_ref"]]), ([entry["governance_label_ref"], other], None)):
+        manifest = read(host, MANIFEST)
+        manifest["canonical_refs_used"] = listed
+        (host / "spec" / MANIFEST).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        code, said = _insert(capsys, host, entry)
+        assert code != 0 and said.startswith("E767 "), said
+        ops, _batch, _attest = _way_out(said)
+        assert ops[3] == {"op": "patch", "path": ".canonical_refs_used", "value": expected or listed}, ops

@@ -122,3 +122,16 @@ def test_validate_of_the_file_at_the_old_place_alone_keeps_todays_words(host: Pa
     _move_to_the_old_place(host)
     said = specdev(host, "validate", str(host / "spec" / OLD_PLACE))
     assert said.code == 1 and TODAY.format(name=OLD_PLACE) in said.text, said.text
+
+
+def test_only_the_data_file_at_the_top_is_the_file_at_the_old_place(host: Path) -> None:
+    """With both files at the top (the 1.1.1 layout), the schema file is not the entry's data file; nor is a file of another folder."""
+    from specdev_tools.validation.validators.step_13 import is_left_at_the_old_place
+
+    spec = host / "spec"
+    _move_to_the_old_place(host)
+    shutil.move(str(spec / SCHEMA_PLACE), str(spec / "ext_01_database.schema.json"))
+    assert is_left_at_the_old_place(str(spec), str(spec / "ext_01_database.schema.json")) is False
+    (spec / "elsewhere").mkdir()
+    shutil.copy(spec / "ext_01_database.json", spec / "elsewhere" / "ext_01_database.json")
+    assert is_left_at_the_old_place(str(spec), str(spec / "elsewhere" / "ext_01_database.json")) is False
