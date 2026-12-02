@@ -1,0 +1,55 @@
+{
+  "task": "task-implement-password-reset-confirm",
+  "acceptance_criteria_added": [
+    {
+      "criterion_id": "tc-token-validity-conditions",
+      "text": "The confirm endpoint changes the stored password hash only for a token that is unexpired, unredeemed and correctly signed; a request with a token issued 31 minutes earlier leaves the hash unchanged.",
+      "refines": [
+        "pol-reset-token-validity"
+      ],
+      "verified_by": [
+        "fix-password-reset-expired-token"
+      ]
+    },
+    {
+      "criterion_id": "tc-reset-mail-single-link",
+      "text": "One reset request produces one outgoing mail whose body holds exactly one link to the confirm page.",
+      "refines": [
+        "dr-one-link-per-request"
+      ],
+      "verified_by": [
+        "job-contract-tests"
+      ]
+    },
+    {
+      "criterion_id": "tc-expired-token-clause",
+      "text": "A confirm request with a token issued 31 minutes earlier is answered with HTTP 410 and error token-expired, and the stored hash is the same before and after the request.",
+      "refines": [
+        "cl-token-expires-after-lifetime"
+      ],
+      "verified_by": [
+        "fix-password-reset-expired-token"
+      ]
+    },
+    {
+      "criterion_id": "tc-redeemed-token-clause",
+      "text": "A confirm request with a token that already changed a password is answered with HTTP 410 and error token-expired on the second and every later presentation.",
+      "refines": [
+        "cl-token-single-redemption"
+      ],
+      "verified_by": [
+        "fix-password-reset-reused-token"
+      ]
+    },
+    {
+      "criterion_id": "tc-reset-mail-states-lifetime",
+      "text": "The body of the reset mail names a link lifetime of 30 minutes, the same number the token policy holds.",
+      "refines": [
+        "dr-link-lifetime-stated"
+      ],
+      "verified_by": [
+        "job-contract-tests"
+      ]
+    }
+  ]
+}

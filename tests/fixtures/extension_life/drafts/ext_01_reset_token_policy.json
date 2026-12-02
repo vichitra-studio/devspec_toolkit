@@ -1,0 +1,75 @@
+{
+  "$schema": "vc:ext-01-reset-token-policy",
+  "id": "ext-reset-token-policy-v1",
+  "owner": "engineering",
+  "created_at": "2026-11-28T00:00:00Z",
+  "key_material": [
+    {
+      "key_id": "key-reset-token-signing",
+      "purpose": "Signs each reset token so that the service rejects a token it did not issue.",
+      "algorithm": "HMAC-SHA-256",
+      "rotation_days": 90,
+      "derives_from": [
+        "identity-service"
+      ],
+      "signing_secret": "secret-reset-token-signing-key"
+    }
+  ],
+  "policies": [
+    {
+      "policy_id": "pol-reset-token-validity",
+      "statement": "A reset token is accepted only while it is unexpired, unredeemed and signed with the current signing key.",
+      "lifetime_minutes": 30,
+      "derives_from": [
+        "fr-password-reset"
+      ],
+      "signing_key": "key-reset-token-signing",
+      "verified_by": [
+        "fix-password-reset-expired-token"
+      ],
+      "clauses": [
+        {
+          "clause_id": "cl-token-expires-after-lifetime",
+          "text": "A token presented more than 30 minutes after it was issued is refused and the stored password hash stays as it was.",
+          "on_violation": "HTTP 410 with error token-expired",
+          "derives_from": [
+            "ac-password-reset-3"
+          ],
+          "constrains": [
+            "api-password-reset-confirm"
+          ],
+          "verified_by": [
+            "fix-password-reset-expired-token"
+          ]
+        },
+        {
+          "clause_id": "cl-token-redeemed-once",
+          "text": "A token that has changed a password is refused on every later presentation.",
+          "on_violation": "HTTP 410 with error token-expired",
+          "derives_from": [
+            "inv-reset-token-single-use"
+          ],
+          "verified_by": [
+            "fix-password-reset-reused-token"
+          ]
+        },
+        {
+          "clause_id": "cl-token-signature-checked",
+          "text": "A token whose signature does not match the current signing key is refused before any stored token is looked up.",
+          "on_violation": "HTTP 410 with error token-expired",
+          "derives_from": [
+            "inv-reset-token-single-use"
+          ],
+          "verified_by": [
+            "job-contract-tests"
+          ]
+        }
+      ]
+    }
+  ],
+  "review_checks": [
+    "Check that every clause names the response the confirm endpoint gives when the clause is violated.",
+    "Check that the lifetime of the policy equals the lifetime the password reset requirement states."
+  ],
+  "canonical_refs_used": []
+}

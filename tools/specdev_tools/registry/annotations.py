@@ -1,0 +1,504 @@
+"""Annotation reader and lint for the spec-graph ``x-node`` / ``x-link`` keywords.
+
+``collect_annotations`` walks every schema registered in ``tools/schema_registry.json``
+(over ``SchemaRegistry.store``) with its own provenance-tracking walk: it follows
+``$ref`` hops and records, for every ``x-node`` / ``x-link`` object, the definition
+site (schema URI, JSON pointer).  ``schema_nav.effective_schema`` returns merged
+copies and loses the origin, so it cannot tell one shared definition from a true
+duplicate.
+
+``lint_annotations`` returns issues whose text starts with a stable ``ANNOT-NN``
+prefix.  They are toolkit-author diagnostics, not ``SpecError`` codes.
+
+When the toolkit has no ``vc:core:graph`` registry entry, or no schema carries
+``x-node`` / ``x-link``, the scan yields nothing and the lint is a no-op, so the
+legacy registry output is unchanged.
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from jsonschema import Draft202012Validator
+
+from specdev_tools.core.host_schemas import SchemaPlace, pointer_token, schema_place_of
+from specdev_tools.core.registry import SchemaRegistry, get_shared_registry
+
+GRAPH_URI = "vc:core:graph"
+_KEBAB = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_OBLIGATION_ROLES = frozenset({"obligation-system", "obligation-delivery"})
+_ID_ATOM_REFS = frozenset({
+    "vc:core:atoms#kebabId",
+    "vc:core:atoms#screamingSnakeId",
+    "vc:core:graph#nodeId",
+})
+_EXTERNAL_KINDS = frozenset({"seed"})
+# Keys whose values are data, not subschemas.
+_DATA_KEYS = frozenset({"x-node", "x-link", "enum", "const", "default", "examples", "required"})
+
+Site = tuple[str, str]  # (schema URI, JSON pointer)
+
+
+class AnnotationError(ValueError):
+    """Raised by ``generate_registry`` when the annotation lint finds issues."""
+
+    def __init__(self, issues: list[str]):
+        self.issues = list(issues)
+        super().__init__(
+            f"{len(self.issues)} annotation issue(s):\n" + "\n".join(f"  {i}" for i in self.issues)
+        )
+
+
+@dataclass
+class NodeDecl:
+    """One ``x-node`` declaration, identified by its definition site."""
+
+    kind: Any
+    value: Any
+    site: Site
+    path: str
+    schema_file: str
+    container: dict
+    uri: str
+
+
+@dataclass
+class LinkDecl:
+    """One ``x-link`` declaration, identified by (definition site, field name)."""
+
+    field_name: str | None
+    value: Any
+    site: Site
+    path: str
+    schema_file: str
+    container: dict
+    uri: str
+    holders: set[str] = field(default_factory=set)
+
+
+@dataclass
+class AnnotationDecls:
+    nodes: list[NodeDecl] = field(default_factory=list)
+    links: list[LinkDecl] = field(default_factory=list)
+    registry: SchemaRegistry | None = None
+    graph_present: bool = False
+
+    @property
+    def empty(self) -> bool:
+        return not self.graph_present or (not self.nodes and not self.links)
+
+
+class SchemaRefs:
+    """``$ref`` resolution over a registry's raw schema store (no merging, origin kept).
+
+    A ``$ref`` is read by the registry's one reader (``SchemaRegistry.ref_reader``, the validator's reading), so the
+    walk of the kinds of a schema reads it as the check that accepted the schema did.
+    """
+
+    def __init__(self, registry: SchemaRegistry):
+        self.reg = registry
+        self.store = registry.store
+        self.reader = registry.ref_reader()
+
+    def file_of(self, uri: str) -> str:
+        """Repo-relative file of the schema document *uri*, or *uri* itself when unmapped.
+
+        The extension schema of a host is named by its place in the spec folder
+        (``extensions/ext_01_database.schema.json``), not by the absolute path the registry holds for it.
+        """
+        rel = self.reg.map.get(uri)
+        return (schema_place_of(uri) or rel) if rel else uri
+
+    def target(self, ref: str, uri: str = "", holder: Any = None) -> tuple[Any, SchemaPlace] | None:
+        """What *ref* names and where it lies (``RefReader.target``), or ``None`` when it names no schema of the store.
+
+        *ref* is read against the base in force at *holder*, the schema object of the store that holds it, and
+        against the base URI *uri* when the walk has no such object.
+        """
+        return self.reader.target(ref, uri, holder)
+
+    def resolve(self, ref: str, uri: str = "", holder: Any = None) -> tuple[Any, str, str] | None:
+        """``(target, the base URI in force at the target, its JSON pointer in its document)`` of *ref*, or ``None`` (``target``).
+
+        The base URI is the one to read the target's own ``$ref`` against: the URI of its document, or of the nearest
+        ``$id`` above it inside the document.
+        """
+        hit = self.target(ref, uri, holder)
+        return None if hit is None else (hit[0], hit[1].base, hit[1].pointer)
+
+
+_IN_PLACE_KEYS = frozenset({"allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas"})
+"""The keywords that apply a schema to the value itself: an item reached through them (or through ``$ref``) is still the item."""
+
+
+class AnnotationWalker:
+    """Provenance-tracking walk over every schema of the store, recording annotations.
+
+    A link sits on a node item when its ``x-link`` is on a property of the item of an ``x-node`` (the item reached
+    through ``$ref`` and the keywords that apply in place too): only those are read as links of the node, so only those
+    get the kind as a holder (ANNOT-05).  A property of an object or array further down the item holds none.
+    """
+
+    def __init__(self, refs: SchemaRefs):
+        self.refs = refs
+        self.nodes: dict[Site, NodeDecl] = {}
+        self.links: dict[tuple[Site, str | None], LinkDecl] = {}
+        self._visited: set[tuple[str, str, str | None, str | None]] = set()
+
+    def walk_all(self) -> None:
+        for uri, doc in self.refs.store.items():
+            if isinstance(doc, dict):
+                self.walk(doc, uri, "", None, None, None)
+
+    def walk(self, node: Any, uri: str, ptr: str, item_of: str | None, holder: str | None, fname: str | None) -> None:
+        """Walk the schema *node* at the JSON pointer *ptr* of the document *uri*.
+
+        *item_of* is the kind whose item *node* is (in place), *holder* the kind whose item has *node* as its property
+        *fname*; ``None`` elsewhere.
+        """
+        if not isinstance(node, dict):
+            return
+        key = (uri, ptr, item_of, holder)
+        if key in self._visited:
+            return
+        self._visited.add(key)
+        file = self.refs.file_of(uri)
+        kind = self._note_node(node, uri, ptr, file)
+        self._note_link(node, uri, ptr, file, fname, holder)
+        self._descend(node, uri, ptr, item_of, holder, kind)
+
+    def _note_node(self, node: dict, uri: str, ptr: str, file: str) -> str | None:
+        """Record *node*'s ``x-node``; return the kind whose item its ``items`` (``additionalProperties`` when map keyed) holds, or ``None``."""
+        if "x-node" not in node:
+            return None
+        site = (uri, ptr)
+        val = node["x-node"]
+        if site not in self.nodes:
+            kind = val.get("kind") if isinstance(val, dict) else None
+            self.nodes[site] = NodeDecl(kind, val, site, ptr or "/", file, node, uri)
+        if isinstance(val, dict) and isinstance(val.get("kind"), str):
+            return val["kind"]
+        return None
+
+    def _note_link(
+        self, node: dict, uri: str, ptr: str, file: str, fname: str | None, holder: str | None
+    ) -> None:
+        """Record *node*'s ``x-link`` and the node kind that holds it."""
+        if "x-link" not in node:
+            return
+        site = (uri, ptr)
+        lk = (site, fname)
+        decl = self.links.get(lk)
+        if decl is None:
+            decl = LinkDecl(fname, node["x-link"], site, ptr or "/", file, node, uri)
+            self.links[lk] = decl
+        if holder is not None:
+            decl.holders.add(holder)
+
+    def _descend(self, node: dict, uri: str, ptr: str, item_of: str | None, holder: str | None, kind: str | None) -> None:
+        """Walk every schema under *node*: what is in place of it keeps its standing, the item of its ``x-node`` (*kind*) is that kind's item."""
+        item_key = "additionalProperties" if kind is not None and node["x-node"].get("map_keyed") else "items"
+        for k, v in node.items():
+            if k in _DATA_KEYS:
+                continue
+            child = f"{ptr}/{pointer_token(k)}"
+            if k == "$ref" and isinstance(v, str):
+                hit = self.refs.target(v, uri, node)
+                if hit is not None:
+                    self.walk(hit[0], hit[1].document, hit[1].pointer, item_of, holder, None)
+            elif k == "properties" and isinstance(v, dict):
+                for name, sub in v.items():
+                    self.walk(sub, uri, f"{child}/{pointer_token(name)}", None, item_of, name)
+            elif k == "dependentSchemas" and isinstance(v, dict):
+                for name, sub in v.items():
+                    self.walk(sub, uri, f"{child}/{pointer_token(name)}", item_of, holder, None)
+            elif k in _IN_PLACE_KEYS:
+                self._walk_value(v, uri, child, item_of, holder)
+            else:
+                self._walk_value(v, uri, child, kind if k == item_key else None, None)
+
+    def _walk_value(self, value: Any, uri: str, child: str, item_of: str | None, holder: str | None) -> None:
+        """Walk the value of a keyword at the pointer *child*: an object as a schema (a map of names is walked through it), each member of a list."""
+        if isinstance(value, dict):
+            self.walk(value, uri, child, item_of, holder, None)
+        elif isinstance(value, list):
+            for i, sub in enumerate(value):
+                self.walk(sub, uri, f"{child}/{i}", item_of, holder, None)
+
+
+def collect_annotations(repo_root: str, spec_root: str | None = None) -> AnnotationDecls:
+    """Collect node and link declarations from every registered schema of *repo_root*.
+
+    With *spec_root* (a spec folder) the accepted extension schemas of that folder are read too
+    (``core/host_schemas.py``): ``graph.host_kinds`` passes it; the generator never does, so nothing of a host
+    reaches a generated file.
+    """
+    root = os.path.abspath(repo_root)
+    if not (
+        os.path.exists(os.path.join(root, "tools", "schema_registry.json"))
+        or os.path.exists(os.path.join(root, "schema_registry.json"))
+    ):
+        return AnnotationDecls()
+    reg = get_shared_registry(root, spec_root)
+    if GRAPH_URI not in reg.store:
+        return AnnotationDecls(registry=reg)
+    walker = AnnotationWalker(SchemaRefs(reg))
+    walker.walk_all()
+    return AnnotationDecls(
+        nodes=list(walker.nodes.values()),
+        links=list(walker.links.values()),
+        registry=reg,
+        graph_present=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Lint
+# ---------------------------------------------------------------------------
+
+class SchemaReader:
+    """Read helpers over the raw store, following ``$ref`` chains."""
+
+    def __init__(self, refs: SchemaRefs):
+        self.refs = refs
+
+    def follow(self, node: Any, uri: str) -> tuple[Any, str]:
+        """The end of the ``$ref`` chain of *node* (read against the base URI *uri*) and the base URI in force there.
+
+        A chain that comes back to a schema it passed ends there (a loop is the acceptance check's to refuse).
+        """
+        seen: set[int] = set()
+        while isinstance(node, dict) and isinstance(node.get("$ref"), str) and id(node) not in seen:
+            seen.add(id(node))
+            hit = self.refs.resolve(node["$ref"], uri, node)
+            if hit is None:
+                break
+            node, uri = hit[0], hit[1]
+        return node, uri
+
+    def get(self, node: Any, uri: str, key: str) -> tuple[Any, str]:
+        """Value of *key* on node, else on its ``$ref`` chain; (None, uri) if absent."""
+        seen: set[int] = set()
+        while isinstance(node, dict) and id(node) not in seen:
+            if key in node:
+                return node[key], uri
+            seen.add(id(node))
+            hit = self.refs.resolve(node["$ref"], uri, node) if isinstance(node.get("$ref"), str) else None
+            if hit is None:
+                break
+            node, uri = hit[0], hit[1]
+        return None, uri
+
+    def all_of(self, node: Any, uri: str) -> list[tuple[dict[str, Any], str]]:
+        """*node* and every schema its ``allOf`` reaches, through ``$ref`` too, each once and with the base URI in force there.
+
+        The schemas whose keywords all apply to an instance of *node*, at any depth (JSON Schema sets none), in the
+        order of a depth-first reading.
+        """
+        found: list[tuple[dict[str, Any], str]] = []
+        seen: set[int] = set()
+        pending: list[tuple[Any, str]] = [(node, uri)]
+        while pending:
+            current, base = self.follow(*pending.pop())
+            if not isinstance(current, dict) or id(current) in seen:
+                continue
+            seen.add(id(current))
+            found.append((current, base))
+            pending.extend((branch, base) for branch in reversed(current.get("allOf") or []))
+        return found
+
+    def properties(self, node: Any, uri: str) -> dict[str, Any]:
+        """Union of ``properties`` through ``$ref`` and ``allOf``."""
+        out: dict[str, Any] = {}
+        for schema, base in self.all_of(node, uri):
+            props = schema.get("properties")
+            if isinstance(props, dict):
+                out.update((name, (sub, base)) for name, sub in props.items())
+        return out
+
+    def all_of_refs(self, node: Any, uri: str) -> set[str]:
+        """The ``$ref`` of every ``allOf`` branch of *node* and of the schemas its ``allOf`` reaches."""
+        return {
+            branch["$ref"]
+            for schema, _ in self.all_of(node, uri)
+            for branch in schema.get("allOf") or []
+            if isinstance(branch, dict) and isinstance(branch.get("$ref"), str)
+        }
+
+    def is_string(self, node: Any, uri: str, _seen: frozenset[int] = frozenset()) -> bool:
+        """Whether *node* only admits strings: ``type: string`` on it or its ``$ref`` chain, all of an ``anyOf``/``oneOf``, or one ``allOf`` branch."""
+        if self.get(node, uri, "type")[0] == "string":
+            return True
+        cur, curi = self.follow(node, uri)
+        if not isinstance(cur, dict) or id(cur) in _seen:
+            return False
+        seen = _seen | {id(cur)}
+        for kw in ("anyOf", "oneOf"):
+            branches = cur.get(kw)
+            if isinstance(branches, list) and branches and all(self.is_string(b, curi, seen) for b in branches):
+                return True
+        return any(self.is_string(b, curi, seen) for b in cur.get("allOf") or [])
+
+
+def _where(file: str, path: str) -> str:
+    return f"{file} {path}"
+
+
+def _errors_text(validator: Draft202012Validator, instance: Any) -> str:
+    errs = sorted(validator.iter_errors(instance), key=lambda e: list(map(str, e.absolute_path)))
+    return "; ".join(e.message for e in errs[:3])
+
+
+def _lint_values(
+    decls: AnnotationDecls, v_node: Draft202012Validator, v_link: Draft202012Validator
+) -> tuple[list[str], list[NodeDecl], list[LinkDecl]]:
+    """ANNOT-01: values validate against the annotation language; returns the valid decls."""
+    issues: list[str] = []
+    valid_nodes: list[NodeDecl] = []
+    for n in decls.nodes:
+        text = _errors_text(v_node, n.value)
+        if text:
+            issues.append(f"ANNOT-01 {_where(n.schema_file, n.path)}: invalid x-node: {text}")
+        else:
+            valid_nodes.append(n)
+    valid_links: list[LinkDecl] = []
+    for lk in decls.links:
+        text = _errors_text(v_link, lk.value)
+        if text:
+            issues.append(f"ANNOT-01 {_where(lk.schema_file, lk.path)}: invalid x-link: {text}")
+        else:
+            valid_links.append(lk)
+    return issues, valid_nodes, valid_links
+
+
+def _lint_kinds(nodes: list[NodeDecl]) -> list[str]:
+    """ANNOT-02: kebab-case kind names; one definition site per kind."""
+    issues: list[str] = []
+    sites_by_kind: dict[str, list[NodeDecl]] = {}
+    for n in nodes:
+        if not isinstance(n.kind, str):
+            continue
+        if not _KEBAB.match(n.kind):
+            issues.append(f"ANNOT-02 {_where(n.schema_file, n.path)}: kind {n.kind!r} is not kebab-case")
+        sites_by_kind.setdefault(n.kind, []).append(n)
+    for kind, group in sorted(sites_by_kind.items()):
+        if len(group) > 1:
+            where = ", ".join(_where(g.schema_file, g.path) for g in group)
+            issues.append(f"ANNOT-02 kind {kind!r} is declared at more than one site: {where}")
+    return issues
+
+
+def _node_item(sch: SchemaReader, n: NodeDecl) -> tuple[Any, str] | str:
+    """ANNOT-03 shape check: the item schema and its URI, or the issue text when it is missing."""
+    loc = _where(n.schema_file, n.path)
+    if n.value.get("map_keyed"):
+        item, iuri = sch.get(n.container, n.uri, "additionalProperties")
+        if not isinstance(item, dict):
+            return (
+                f"ANNOT-03 {loc}: map_keyed node {n.kind!r} needs additionalProperties "
+                "as an object schema holding the item schema"
+            )
+        return item, iuri
+    item, iuri = sch.get(n.container, n.uri, "items")
+    if not isinstance(item, dict):
+        return f"ANNOT-03 {loc}: node {n.kind!r} has no items schema"
+    return item, iuri
+
+
+def _lint_node(sch: SchemaReader, n: NodeDecl) -> list[str]:
+    """ANNOT-03 then ANNOT-08 for one valid node; stops after ANNOT-03 when the item is missing."""
+    found = _node_item(sch, n)
+    if isinstance(found, str):
+        return [found]
+    item, iuri = found
+    val = n.value
+    loc = _where(n.schema_file, n.path)
+    issues: list[str] = []
+    props = sch.properties(item, iuri)
+    if not val.get("map_keyed"):
+        id_name = val["id"]
+        if id_name not in props:
+            issues.append(f"ANNOT-03 {loc}: item schema of {n.kind!r} has no id property {id_name!r}")
+        elif not sch.is_string(props[id_name][0], props[id_name][1]):
+            issues.append(f"ANNOT-03 {loc}: id property {id_name!r} of {n.kind!r} is not a string")
+    if val.get("top_of_graph") or val.get("role") == "record":
+        return issues
+    lc = props.get("lifecycle")
+    if lc is None or not (isinstance(lc[0], dict) and lc[0].get("$ref") == f"{GRAPH_URI}#lifecycle"):
+        issues.append(
+            f"ANNOT-08 {loc}: item of {n.kind!r} must declare lifecycle as $ref {GRAPH_URI}#lifecycle"
+        )
+    if val.get("role") in _OBLIGATION_ROLES:
+        for need in ("scope", "scope_reason"):
+            if need not in props:
+                issues.append(f"ANNOT-08 {loc}: obligation item of {n.kind!r} must declare {need}")
+        if f"{GRAPH_URI}#scopeReasonRule" not in sch.all_of_refs(item, iuri):
+            issues.append(
+                f"ANNOT-08 {loc}: obligation item of {n.kind!r} must carry "
+                f"{GRAPH_URI}#scopeReasonRule in allOf"
+            )
+    return issues
+
+
+def _lint_links(
+    sch: SchemaReader, links: list[LinkDecl], verbs: set[str], declared: set[Any]
+) -> list[str]:
+    """ANNOT-05 / ANNOT-07 per valid link."""
+    issues: list[str] = []
+    for lk in links:
+        loc = _where(lk.schema_file, lk.path)
+        name = lk.field_name
+        if name is None or name not in verbs:
+            issues.append(f"ANNOT-05 {loc}: x-link field {name!r} is not a verb of linkVerb")
+        t, _ = sch.get(lk.container, lk.uri, "type")
+        items, _ = sch.get(lk.container, lk.uri, "items")
+        ref = items.get("$ref") if isinstance(items, dict) else None
+        if t != "array" or ref not in _ID_ATOM_REFS:
+            issues.append(
+                f"ANNOT-05 {loc}: x-link field {name!r} must be an array whose items $ref one of "
+                f"{', '.join(sorted(_ID_ATOM_REFS))}"
+            )
+        kinds = lk.value["kinds"]
+        if (kinds == "*" or name == "about") and ref in _ID_ATOM_REFS and ref != f"{GRAPH_URI}#nodeId":
+            issues.append(
+                f"ANNOT-05 {loc}: x-link field {name!r} (kinds \"*\" or verb about) must reference "
+                f"{GRAPH_URI}#nodeId"
+            )
+        if not lk.holders:
+            issues.append(
+                f"ANNOT-05 {loc}: x-link field {name!r} does not sit on a node item: an x-link is a property of the item "
+                "an x-node declares, and no link is read from a property of an object or array further down the item"
+            )
+        if isinstance(kinds, list):
+            for k in kinds:
+                if k not in declared:
+                    issues.append(f"ANNOT-07 {loc}: x-link kind {k!r} is not a declared kind")
+            same = lk.value.get("same_step_kinds") or []
+            for k in same:
+                if k not in kinds:
+                    issues.append(f"ANNOT-07 {loc}: same_step_kinds entry {k!r} is not in kinds")
+            for k in lk.value.get("additional_kinds") or []:
+                if k not in kinds:
+                    issues.append(f"ANNOT-07 {loc}: additional_kinds entry {k!r} is not in kinds")
+    return issues
+
+
+def lint_annotations(decls: AnnotationDecls) -> list[str]:
+    """Return the ANNOT-nn issues for *decls* (empty when the scan found nothing)."""
+    if decls.empty or decls.registry is None:
+        return []
+    reg = decls.registry
+    sch = SchemaReader(SchemaRefs(reg))
+    reg_ref = reg.to_referencing_registry()
+    v_node = Draft202012Validator({"$ref": f"{GRAPH_URI}#xNode"}, registry=reg_ref)
+    v_link = Draft202012Validator({"$ref": f"{GRAPH_URI}#xLink"}, registry=reg_ref)
+    verbs = set(reg.store[GRAPH_URI].get("$defs", {}).get("linkVerb", {}).get("enum", []))
+
+    issues, valid_nodes, valid_links = _lint_values(decls, v_node, v_link)
+    issues += _lint_kinds(decls.nodes)
+    for n in valid_nodes:
+        issues += _lint_node(sch, n)
+    declared = {n.kind for n in valid_nodes} | _EXTERNAL_KINDS
+    return issues + _lint_links(sch, valid_links, verbs, declared)

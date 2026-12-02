@@ -1,0 +1,63 @@
+{
+  "extension_decision": {
+    "status": "extensions-required",
+    "rationale": "The reset token policy (signing key, validity policy, clauses) and the reset mail delivery (channel with its delivery rules, templates, content checks) each need three dedicated sections that steps 05 to 07 cannot express."
+  },
+  "extensions": [
+    {
+      "extension_id": "ext-01-reset-token-policy",
+      "title": "Reset Token Policy Specification",
+      "area_of_concern": "Security",
+      "justification": "The identity service issues and redeems reset tokens, and the password reset requirement fixes a single-use token with a 30 minute lifetime; the signing key, the validity policy and its clauses need three dedicated sections that no core step can hold.",
+      "required_schema_sections": [
+        "key_material",
+        "policies",
+        "review_checks"
+      ],
+      "schema_design_guidelines": "Reuse vc:core:atoms#kebabId for every id. Each policy names its signing key in a plain field; each policy and each clause names the fixture or CI job that verifies it. The review_checks section holds at least one check.",
+      "governance_label_ref": {
+        "id": "cn:core:governance_label:security",
+        "kind": "governance_label",
+        "version": "1.0.0"
+      },
+      "justified_by": [
+        "identity-service",
+        "fr-password-reset"
+      ]
+    },
+    {
+      "extension_id": "ext-02-reset-mail",
+      "title": "Reset Mail Delivery Specification",
+      "area_of_concern": "Integration",
+      "justification": "The reset request requirement sends a link by mail through the MailRelay transactional email API under a 60 second delivery target; the channel with its delivery rules, the mail templates and the content checks of the mail need three dedicated sections beyond the core steps.",
+      "required_schema_sections": [
+        "channels",
+        "templates",
+        "content_checks"
+      ],
+      "schema_design_guidelines": "Reuse vc:core:atoms#kebabId for every id. Each delivery rule sits in the channel that sends it and names the token policy it relies on in a plain field. The content_checks section holds at least one check of the rendered mail.",
+      "governance_label_ref": {
+        "id": "cn:core:governance_label:mandatory",
+        "kind": "governance_label",
+        "version": "1.0.0"
+      },
+      "justified_by": [
+        "tp-mailrelay",
+        "fr-password-reset-request",
+        "nfr-latency-reset-email"
+      ]
+    }
+  ],
+  "canonical_refs_used": [
+    {
+      "id": "cn:core:governance_label:mandatory",
+      "kind": "governance_label",
+      "version": "1.0.0"
+    },
+    {
+      "id": "cn:core:governance_label:security",
+      "kind": "governance_label",
+      "version": "1.0.0"
+    }
+  ]
+}

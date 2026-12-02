@@ -11,6 +11,7 @@ Usage::
 from __future__ import annotations
 
 import json
+import shlex
 from typing import Any
 
 from .errors import SpecError
@@ -25,6 +26,11 @@ def _make_remediation(err: SpecError) -> dict[str, Any] | None:
     if err.subcode == "UNKNOWN_CANONICAL_ID":
         cid = err.value or "<canonical-id>"
         file_ref = f'"{err.file}"' if err.file else "<spec-file>"
+        roots = " --repo-root ./devspec_toolkit --git-root ."
+        if err.host_roots is not None and err.file:  # the file and the toolkit as named from the host root (canonical integrity)
+            spec_folder, toolkit = err.host_roots
+            file_ref = shlex.quote(f"{spec_folder}/{err.file}" if spec_folder not in ("", ".") else err.file)
+            roots = f" --repo-root {shlex.quote(toolkit)} --git-root ."
         return {
             "guide_code": "E110-UNKNOWN_CANONICAL_ID",
             "parameters": {
@@ -33,8 +39,7 @@ def _make_remediation(err: SpecError) -> dict[str, Any] | None:
                     {
                         "kind": "canon_accept",
                         "command": (
-                            f"specdev canon-accept --from {file_ref}"
-                            " --repo-root ./devspec_toolkit --git-root ."
+                            f"specdev canon-accept --from {file_ref}{roots}"
                             " --namespace cn:project: --owner product"
                         ),
                         "rationale": (
@@ -54,7 +59,7 @@ def _make_remediation(err: SpecError) -> dict[str, Any] | None:
     # Guard: only emit command-prefix remediation when the field IS a `command`
     # field. All command-prefix E530s from _scan_node set jq_path ending in
     # ".command" (e.g. ".jobs[0].steps[0].command"). Non-command INVENTED_ENUM_OR_ID
-    # errors (stage, unit, pr_rules) return None and get no remediation block.
+    # errors (stage, unit) return None and get no remediation block.
     if err.subcode == "INVENTED_ENUM_OR_ID" and err.jq_path and err.jq_path.endswith(".command"):
         prefix = err.value or "<prefix>"
         return {
@@ -98,35 +103,6 @@ def _make_remediation(err: SpecError) -> dict[str, Any] | None:
             ),
         }
 
-    if err.subcode == "LINKED_TEST_FILE_NOT_FOUND":
-        path = err.value or "<test-path>"
-        file_arg = f'"{err.file}"' if err.file else "<spec-file>"
-        jq_arg = err.jq_path or ".linked_test_expectation"
-        return {
-            "guide_code": "E530-LINKED_TEST_FILE_NOT_FOUND",
-            "parameters": {
-                "fix_kind": "CREATE_OR_FIX_TEST_PATH",
-                "candidates": [
-                    {
-                        "kind": "correct_path",
-                        "command": (
-                            f"specdev json patch {file_arg}"
-                            f" '{jq_arg}' '\"<correct-path>\"'"
-                        ),
-                        "rationale": (
-                            "Update linked_test_expectation to point to an"
-                            " existing test file"
-                        ),
-                    },
-                ],
-                "references": [],
-            },
-            "owner_story": (
-                f"Test file '{path}' referenced in linked_test_expectation"
-                " does not exist on disk"
-            ),
-        }
-
     return None
 
 
@@ -147,6 +123,10 @@ def error_to_dict(err: SpecError) -> dict[str, Any]:
         entry["jq_path"] = err.jq_path
     if err.value is not None:
         entry["value"] = err.value
+    if err.owner is not None:
+        entry["owner"] = err.owner
+    if err.node_id is not None:
+        entry["node_id"] = err.node_id
     remediation = _make_remediation(err)
     if remediation is not None:
         entry["remediation"] = remediation
