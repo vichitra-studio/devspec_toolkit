@@ -11,7 +11,7 @@
       ],
       "value": [
         "datastores",
-        "tables",
+        "retention_rules",
         "validation_rules",
         "migrations"
       ]

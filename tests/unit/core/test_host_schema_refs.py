@@ -19,6 +19,7 @@ import pytest
 
 from specdev_tools.core.host_schemas import find_host_schemas
 from specdev_tools.core.registry import get_shared_registry
+from unit.graph._extension import TABLES_POINTER, tables
 
 ROOT = Path(__file__).resolve().parents[3]
 EXTENSION_FILES = ROOT / "tests" / "fixtures" / "extension_example" / "spec" / "extensions"
@@ -45,7 +46,7 @@ def _found(spec: Path) -> Any:
 
 
 def _item(schema: dict[str, Any]) -> dict[str, Any]:
-    return schema["properties"]["tables"]["items"]
+    return tables(schema)["items"]
 
 
 # --- DEVSPEC-338: a definition that reaches itself through allOf alone -----------------------------------------------
@@ -135,10 +136,10 @@ UNRESOLVED: dict[str, tuple[str, tuple[str, ...]]] = {
 PLACES: dict[str, tuple[Callable[[dict[str, Any], str], Any], str]] = {
     # where the $ref is: (the edit, its JSON pointer in the schema file)
     "a property no item holds": (
-        lambda schema, ref: _item(schema)["properties"].update(extra={"$ref": ref}), "/properties/tables/items/properties/extra/$ref",
+        lambda schema, ref: _item(schema)["properties"].update(extra={"$ref": ref}), f"{TABLES_POINTER}/items/properties/extra/$ref",
     ),
     "a property an item holds": (
-        lambda schema, ref: _item(schema)["properties"]["name"].update({"$ref": ref}), "/properties/tables/items/properties/name/$ref",
+        lambda schema, ref: _item(schema)["properties"]["name"].update({"$ref": ref}), f"{TABLES_POINTER}/items/properties/name/$ref",
     ),
 }
 
@@ -162,7 +163,7 @@ RESOLVING: dict[str, Change] = {
     "a definition of the same file": lambda schema: (
         schema.update({"$defs": {"label": {"type": "string"}}}), _item(schema)["properties"].update(label={"$ref": "#/$defs/label"}),
     ),
-    "the same file by its own URI": lambda schema: _item(schema)["properties"].update(again={"$ref": f"{URI}#/properties/tables/items/properties/name"}),
+    "the same file by its own URI": lambda schema: _item(schema)["properties"].update(again={"$ref": f"{URI}#{TABLES_POINTER}/items/properties/name"}),
     "a toolkit schema with a JSON pointer": lambda schema: _item(schema)["properties"].update(when={"$ref": "vc:core:atoms#/$defs/timestamp"}),
 }
 
@@ -177,7 +178,7 @@ def test_a_ref_to_another_extension_schema_of_the_folder_resolves(tmp_path: Path
     spec = _spec(tmp_path / "spec")
     (spec / "extensions" / "ext_02_cache.schema.json").write_text(json.dumps({
         "$id": "vc:ext-02-cache", "type": "object",
-        "properties": {"caches": {"type": "array", "items": {"$ref": f"{URI}#/properties/tables/items/properties/columns"}}},
+        "properties": {"caches": {"type": "array", "items": {"$ref": f"{URI}#{TABLES_POINTER}/items/properties/columns"}}},
     }), encoding="utf-8")
     found = _found(spec)
     assert sorted(found.accepted) == [URI, "vc:ext-02-cache"] and found.refused == {}
@@ -208,7 +209,7 @@ def test_a_ref_held_as_data_is_not_read_as_a_ref(tmp_path: Path) -> None:
     """``default``, ``examples``, ``const`` and an ``x-`` keyword hold values, not schemas: a ``$ref`` in them is data."""
     def change(schema: dict[str, Any]) -> None:
         _item(schema)["properties"]["name"].update(default={"$ref": "#/nowhere"}, examples=[{"$ref": "vc:nothing"}])
-        schema["properties"]["tables"]["x-note"] = {"$ref": "#/nowhere"}
+        tables(schema)["x-note"] = {"$ref": "#/nowhere"}
 
     found = _found(_spec(tmp_path / "spec", change))
     assert list(found.accepted) == [URI] and found.refused == {}
@@ -260,14 +261,17 @@ def test_a_loop_through_allof_across_two_schema_files_refuses_each_naming_the_ot
     assert '"#/$defs/b"' in second and "refers to itself through allOf" in second and f"extensions/{SCHEMA_NAME}" in second, second
 
 
-def test_a_schema_that_refers_to_a_loop_of_another_file_only_is_not_refused_for_it(tmp_path: Path) -> None:
-    """The loop is the other file's mistake: only that file is refused (its ``$ref`` into it resolves)."""
+def test_a_schema_that_refers_to_a_loop_of_another_file_only_is_not_refused_for_the_loop(tmp_path: Path) -> None:
+    """The loop is the other file's mistake: that file is refused for the loop, and this one only for referring to a
+    refused schema (R1 #6: the validator would find nothing there), in words that send the author to the other file."""
     spec = _spec(tmp_path / "spec", lambda schema: _item(schema)["allOf"].append({"$ref": "vc:ext-02-cache#/$defs/b"}))
     (spec / "extensions" / SECOND).write_text(json.dumps({
         "$id": "vc:ext-02-cache", "type": "object", "$defs": {"b": {"type": "object", "allOf": [{"$ref": "#/$defs/b"}]}},
     }), encoding="utf-8")
     found = _found(spec)
-    assert list(found.refused) == [SECOND] and list(found.accepted) == [URI], found.refused
+    assert list(found.refused) == [SCHEMA_NAME, SECOND] and found.accepted == {}, found.refused
+    assert "refers to itself" in found.refused[SECOND] and "refers to itself" not in found.refused[SCHEMA_NAME], found.refused
+    assert f"to the schema extensions/{SECOND}, which is refused" in found.refused[SCHEMA_NAME], found.refused
 
 
 # --- what the mutation of the checks found untested (DEVSPEC-338, DEVSPEC-339) -----------------------------------------
@@ -321,7 +325,7 @@ def test_a_pointer_past_what_is_there_is_refused_as_resolving_to_nothing(tmp_pat
     change, pointer = POINTERS_TO_NOTHING[case]
     found = _found(_spec(tmp_path / "spec", change))
     assert found.accepted == {} and list(found.refused) == [SCHEMA_NAME], found.refused
-    assert f"resolves to nothing at /properties/tables/items/properties/extra/$ref" in found.refused[SCHEMA_NAME], found.refused
+    assert f"resolves to nothing at {TABLES_POINTER}/items/properties/extra/$ref" in found.refused[SCHEMA_NAME], found.refused
     assert f"this file has nothing at {pointer}" in found.refused[SCHEMA_NAME], found.refused
 
 
@@ -350,3 +354,139 @@ def test_a_ref_below_a_nested_id_is_read_against_that_id(tmp_path: Path) -> None
 
     found = _found(_spec(tmp_path / "spec", change))
     assert list(found.accepted) == [URI] and found.refused == {}, found.refused
+
+
+# --- the review of the extensions work (R1 #2 to #6, #8, #11): what the acceptance check did not see -------------------
+
+TAKEN: dict[str, tuple[str, str]] = {
+    # a "$id" inside the file: the URI it takes, and whose that URI is, in the words
+    "a toolkit schema's": ("vc:core:step-base", "of a toolkit schema"),
+    "another extension's": ("vc:ext-02-cache", f"of the schema extensions/{SECOND}"),
+    "the file's own": (URI, "of this file itself"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(TAKEN))
+def test_a_nested_id_that_takes_a_uri_another_schema_has_refuses_the_file_naming_the_pointer(tmp_path: Path, case: str) -> None:
+    """R1 #2: a URI names one schema; a nested ``$id`` that takes one already taken is the wrong ``$id`` of the root, said at its pointer."""
+    uri, whose = TAKEN[case]
+    spec = _spec(tmp_path / "spec", lambda schema: schema.update({"$defs": {"base": {"$id": uri, "type": "object"}}}))
+    (spec / "extensions" / SECOND).write_text(json.dumps({
+        "$id": "vc:ext-02-cache", "type": "object", "$defs": {"part": {"$id": "vc:ext-02-cache-part", "type": "string"}},
+    }), encoding="utf-8")
+    found = _found(spec)
+    assert list(found.refused) == [SCHEMA_NAME] and list(found.accepted) == ["vc:ext-02-cache"], found.refused
+    assert found.refused[SCHEMA_NAME] == (
+        f'has at /$defs/base/$id the "$id" {whose} ("{uri}"); a "$id" inside a file gives its schema that URI, '
+        "and a URI names one schema: remove it, or give it a URI no other schema has"
+    )
+
+
+def test_two_files_whose_nested_ids_take_one_uri_are_each_refused_naming_the_other(tmp_path: Path) -> None:
+    """Each file is at fault alike (as each file of a loop across two files is): each is refused, naming the other."""
+    spec = _spec(tmp_path / "spec", lambda schema: schema.update({"$defs": {"base": {"$id": "vc:shared-part", "type": "object"}}}))
+    (spec / "extensions" / SECOND).write_text(json.dumps({
+        "$id": "vc:ext-02-cache", "type": "object", "$defs": {"part": {"$id": "vc:shared-part", "type": "string"}},
+    }), encoding="utf-8")
+    found = _found(spec)
+    assert found.accepted == {} and sorted(found.refused) == [SCHEMA_NAME, SECOND], found.refused
+    assert f'the "$id" of the schema extensions/{SECOND} ("vc:shared-part")' in found.refused[SCHEMA_NAME], found.refused
+    assert f'the "$id" of the schema extensions/{SCHEMA_NAME} ("vc:shared-part")' in found.refused[SECOND], found.refused
+
+
+def test_a_nested_id_no_other_schema_has_is_accepted_and_no_step_schema_changes(tmp_path: Path) -> None:
+    """The refused file stands for no toolkit schema: the validator's registry of the spec reads ``vc:core:step-base`` as the toolkit's."""
+    spec = _spec(tmp_path / "spec", lambda schema: schema.update({"$defs": {"base": {"$id": "vc:core:step-base", "required": ["nothing"]}}}))
+    registry = get_shared_registry(str(ROOT), str(spec))
+    assert registry.to_referencing_registry().resolver().lookup("vc:core:step-base").contents is get_shared_registry(str(ROOT)).store["vc:core:step-base"]
+    own = _found(_spec(tmp_path / "own", lambda schema: schema.update({"$defs": {"base": {"$id": "vc:ext-01-database-base", "type": "object"}}})))
+    assert list(own.accepted) == [URI] and own.refused == {}, own.refused
+
+
+def test_an_in_place_loop_through_a_nested_id_is_refused(tmp_path: Path) -> None:
+    """R1 #3: ``#`` under ``"$id": "vc:ext-01-database-n"`` names that subschema (JSON Schema 2020-12 §8.2.1), so ``allOf: [{"$ref": "#"}]`` there is a loop."""
+    def change(schema: dict[str, Any]) -> None:
+        schema["$defs"] = {"n": {"$id": "vc:ext-01-database-n", "allOf": [{"$ref": "#"}]}}
+        _item(schema)["allOf"].append({"$ref": "#/$defs/n"})
+
+    found = _found(_spec(tmp_path / "spec", change))
+    assert found.accepted == {} and list(found.refused) == [SCHEMA_NAME], found.refused
+    reason = found.refused[SCHEMA_NAME]
+    assert '"#/$defs/n"' in reason and "refers to itself through allOf" in reason, reason
+
+
+DYNAMIC: dict[str, tuple[Change, str]] = {
+    # R1 #4: a $dynamicRef is checked as a $ref is
+    "one that names nothing": (
+        lambda schema: _item(schema)["properties"].update(extra={"$dynamicRef": "#nope"}),
+        f'has a "$dynamicRef" that resolves to nothing at {TABLES_POINTER}/items/properties/extra/$dynamicRef ("#nope"): this file has nothing at #nope',
+    ),
+    "a loop in place through one": (
+        lambda schema: (schema.update({"$defs": {"a": {"$dynamicAnchor": "a", "allOf": [{"$dynamicRef": "#a"}]}}}),
+                        _item(schema)["allOf"].append({"$ref": "#/$defs/a"})),
+        'has the definition "#/$defs/a", which refers to itself through allOf (the "$dynamicRef" at /$defs/a/allOf/0/$dynamicRef), so no item can be judged by it',
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(DYNAMIC))
+def test_a_dynamic_ref_is_judged_as_a_ref(tmp_path: Path, case: str) -> None:
+    change, words = DYNAMIC[case]
+    found = _found(_spec(tmp_path / "spec", change))
+    assert found.accepted == {} and found.refused == {SCHEMA_NAME: words}, found.refused
+
+
+def test_a_ref_into_a_meta_schema_is_judged_as_any_other(tmp_path: Path) -> None:
+    """R1 #5: the meta-schemas resolve (the validator knows them), and a fragment of one that names nothing is refused."""
+    meta = "https://json-schema.org/draft/2020-12/schema"
+    nothing = _found(_spec(tmp_path / "nothing", lambda schema: _item(schema)["properties"].update(extra={"$ref": f"{meta}#/$defs/nope"})))
+    assert nothing.refused == {SCHEMA_NAME: (
+        f'has a "$ref" that resolves to nothing at {TABLES_POINTER}/items/properties/extra/$ref ("{meta}#/$defs/nope"): '
+        f'the schema "{meta}" has nothing at #/$defs/nope'
+    )}
+    whole = _found(_spec(tmp_path / "whole", lambda schema: _item(schema)["properties"].update(extra={"$ref": meta})))
+    assert list(whole.accepted) == [URI] and whole.refused == {}, whole.refused
+
+
+def _refers_to(spec: Path, name: str, uri: str, ref: str) -> None:
+    """Write the schema file *name* (``$id`` *uri*) whose property ``t`` is ``{"$ref": ref}``."""
+    (spec / "extensions" / name).write_text(json.dumps({"$id": uri, "type": "object", "properties": {"t": {"$ref": ref}}}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("broken", ["not a JSON Schema", "not JSON"])
+def test_a_schema_that_refers_to_a_refused_one_is_refused_naming_it_and_the_refused_one_keeps_its_own_finding(tmp_path: Path, broken: str) -> None:
+    """R1 #6: one finding per file at fault, the cause named; a chain of files is refused file by file."""
+    spec = _spec(tmp_path / "spec", (lambda schema: schema.update(minItems="x")) if broken == "not a JSON Schema" else None)
+    if broken == "not JSON":
+        (spec / "extensions" / SCHEMA_NAME).write_text("{", encoding="utf-8")
+    _refers_to(spec, SECOND, "vc:ext-02-cache", f"{URI}#{TABLES_POINTER}")
+    _refers_to(spec, "ext_03_store.schema.json", "vc:ext-03-store", "vc:ext-02-cache#/properties/t")
+    found = _found(spec)
+    assert found.accepted == {} and list(found.refused) == [SCHEMA_NAME, SECOND, "ext_03_store.schema.json"], found.refused
+    assert found.refused[SECOND] == (
+        f'refers at /properties/t/$ref ("{URI}#{TABLES_POINTER}") to the schema extensions/{SCHEMA_NAME}, which is refused: '
+        "correct that file first (its own finding says why)"
+    )
+    assert f"to the schema extensions/{SECOND}, which is refused" in found.refused["ext_03_store.schema.json"], found.refused
+    assert "refers at" not in found.refused[SCHEMA_NAME], found.refused
+
+
+def test_a_schema_nested_too_deep_to_be_read_is_refused_and_nothing_raises(tmp_path: Path) -> None:
+    """R1 #8: ``find_host_schemas`` never raises; a file too deep to read or to check is a refusal with a plain cause."""
+    spec = _spec(tmp_path / "spec")
+    (spec / "extensions" / SCHEMA_NAME).write_text('{"a":' * 100000, encoding="utf-8")
+    deep: Any = {"type": "object"}
+    for _ in range(2000):
+        deep = {"not": deep}
+    (spec / "extensions" / SECOND).write_text(json.dumps({"$id": "vc:ext-02-cache", **deep}), encoding="utf-8")
+    found = _found(spec)
+    words = "is nested too deep to be read: its objects and arrays go down more levels than the toolkit can follow"
+    assert found.accepted == {} and found.refused == {SCHEMA_NAME: words, SECOND: words}, found.refused
+
+
+def test_one_more_ref_is_said_in_the_singular(tmp_path: Path) -> None:
+    """R1 #11: "1 more "$ref" of this file resolves to nothing"."""
+    reason = _found(_spec(tmp_path / "spec", lambda schema: _item(schema)["properties"].update(
+        one={"$ref": "#/$defs/missing"}, two={"$ref": "#/$defs/gone"},
+    ))).refused[SCHEMA_NAME]
+    assert reason.endswith('; 1 more "$ref" of this file resolves to nothing'), reason

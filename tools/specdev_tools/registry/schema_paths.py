@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from specdev_tools.core.host_schemas import RefReader, SchemaPlace
+
 CORE_PREFIX = "core/"
 _SCHEMA_SUFFIX = ".schema.json"
 _COMBINATORS = ("allOf", "anyOf", "oneOf")
@@ -56,62 +58,35 @@ def _enum_of(node: dict[str, Any]) -> tuple[Any, ...] | None:
     return tuple(declared) if isinstance(declared, list) else None
 
 
-def _lookup_fragment(doc: dict[str, Any], fragment: str, ref: str) -> dict[str, Any]:
-    """Resolve a ``$ref`` fragment (empty, JSON pointer, or ``$defs`` name/anchor) inside *doc*."""
-    if not fragment:
-        return doc
-    if fragment.startswith("/"):
-        target: Any = doc
-        for token in fragment[1:].split("/"):
-            token = token.replace("~1", "/").replace("~0", "~")
-            if not isinstance(target, dict) or token not in target:
-                raise SchemaPathError(f"unresolvable $ref {ref!r}")
-            target = target[token]
-        return target
-    defs = doc.get("$defs", {})
-    if fragment in defs:
-        return defs[fragment]
-    for definition in defs.values():
-        if isinstance(definition, dict) and definition.get("$anchor") == fragment:
-            return definition
-    raise SchemaPathError(f"unresolvable $ref {ref!r}")
-
-
-def _resolve(ref: str, doc: dict[str, Any], docs: SchemaDocs) -> tuple[dict[str, Any], dict[str, Any]]:
-    """Return ``(owning document, target schema)`` of *ref*, read from *doc* among *docs*."""
-    base, _, fragment = ref.partition("#")
-    owner = doc
-    if base:
-        if base not in docs:
-            raise SchemaPathError(f"unresolvable $ref {ref!r}: no schema with $id {base!r}")
-        owner = docs[base]
-    return owner, _lookup_fragment(owner, fragment, ref)
-
-
 class _Walker:
-    """One flattening run: accumulates paths into ``out`` while expanding refs."""
+    """One flattening run: accumulates paths into ``out`` while expanding refs.
 
-    def __init__(self, docs: SchemaDocs) -> None:
-        self._docs = docs
+    Each ``$ref`` is read by ``RefReader`` (the validator's reading), against the base in force where it stands.
+    """
+
+    def __init__(self, reader: RefReader) -> None:
+        self._reader = reader
         self.out: dict[str, PathInfo] = {}
 
-    def walk(self, node: Any, path: str, doc: dict[str, Any], stack: tuple[str, ...]) -> None:
-        """Record *node* at *path*, then descend into refs, properties, items and combinators."""
+    def walk(self, node: Any, path: str, base: str, stack: tuple[str, ...]) -> None:
+        """Record *node* at *path*, then descend into refs, properties, items and combinators; *base* is the base URI in force at *node*."""
         if not isinstance(node, dict):
             return
         ref = node.get("$ref")
-        target: tuple[dict[str, Any], dict[str, Any]] | None = None
+        target: tuple[dict[str, Any], SchemaPlace] | None = None
         if isinstance(ref, str):
-            target = _resolve(ref, doc, self._docs)
-        node_type = _type_of(node) or (_type_of(target[1]) if target else None)
-        node_enum = _enum_of(node) or (_enum_of(target[1]) if target else None)
+            target = self._reader.target(ref, base, node)
+            if target is None:
+                raise SchemaPathError(f"unresolvable $ref {ref!r}")
+        node_type = _type_of(node) or (_type_of(target[0]) if target else None)
+        node_enum = _enum_of(node) or (_enum_of(target[0]) if target else None)
         if path:
             self._record(path, PathInfo(node_type, ref if isinstance(ref, str) else None, node_enum))
-        if target and isinstance(ref, str):
-            key = f"{target[0].get('$id', '')}#{ref.partition('#')[2]}"
+        if target:
+            key = f"{target[1].document}#{target[1].pointer}"
             if key not in stack:
-                self.walk(target[1], path, target[0], (*stack, key))
-        self._descend(node, path, doc, stack)
+                self.walk(target[0], path, target[1].base, (*stack, key))
+        self._descend(node, path, base, stack)
 
     def _record(self, path: str, info: PathInfo) -> None:
         """Store a path, filling a missing type, ref or enum from a later visit of the same path."""
@@ -120,24 +95,25 @@ class _Walker:
             info = PathInfo(known.type or info.type, known.ref or info.ref, known.enum or info.enum)
         self.out[path] = info
 
-    def _descend(self, node: dict[str, Any], path: str, doc: dict[str, Any], stack: tuple[str, ...]) -> None:
-        """Walk the children of *node*: properties, array items, map values, combinators."""
+    def _descend(self, node: dict[str, Any], path: str, base: str, stack: tuple[str, ...]) -> None:
+        """Walk the children of *node*: properties, array items, map values, combinators (each ``$ref`` below is read
+        against the base in force where it stands, which the reader knows of every schema of the documents)."""
         properties = node.get("properties")
         if isinstance(properties, dict):
             for name, child in properties.items():
-                self.walk(child, f"{path}.{name}" if path else name, doc, stack)
-        self.walk(node.get("items"), f"{path}[]", doc, stack)
+                self.walk(child, f"{path}.{name}" if path else name, base, stack)
+        self.walk(node.get("items"), f"{path}[]", base, stack)
         for keyword in _MAP_KEYWORDS:
-            self.walk(node.get(keyword), f"{path}{{}}", doc, stack)
+            self.walk(node.get(keyword), f"{path}{{}}", base, stack)
         pattern_properties = node.get("patternProperties")
         if isinstance(pattern_properties, dict):
             for child in pattern_properties.values():
-                self.walk(child, f"{path}{{}}", doc, stack)
+                self.walk(child, f"{path}{{}}", base, stack)
         for keyword in _COMBINATORS:
             for branch in node.get(keyword, ()):
-                self.walk(branch, path, doc, stack)
+                self.walk(branch, path, base, stack)
         for keyword in _BRANCHES:
-            self.walk(node.get(keyword), path, doc, stack)
+            self.walk(node.get(keyword), path, base, stack)
 
 
 def flatten_schema(doc: dict[str, Any], docs: SchemaDocs, include_defs: bool = False) -> dict[str, PathInfo]:
@@ -147,11 +123,17 @@ def flatten_schema(doc: dict[str, Any], docs: SchemaDocs, include_defs: bool = F
     schemas, whose definitions are not reachable from a root). Raises ``SchemaPathError`` on
     an unresolvable ``$ref``.
     """
-    walker = _Walker(docs)
-    walker.walk(doc, "", doc, ())
+    return _flatten(doc, RefReader(docs), include_defs)
+
+
+def _flatten(doc: dict[str, Any], reader: RefReader, include_defs: bool) -> dict[str, PathInfo]:
+    """``flatten_schema`` of *doc*, its ``$ref`` read by *reader* (one for every file of a folder)."""
+    walker = _Walker(reader)
+    base = doc.get("$id", "")
+    walker.walk(doc, "", base, ())
     if include_defs:
         for name, definition in doc.get("$defs", {}).items():
-            walker.walk(definition, f"$defs.{name}", doc, ())
+            walker.walk(definition, f"$defs.{name}", base, ())
     return walker.out
 
 
@@ -174,9 +156,9 @@ def flatten_schema_dir(schema_dir: Path) -> dict[str, dict[str, PathInfo]]:
             loaded[file] = json.loads(file.read_text(encoding="utf-8"))
         except ValueError as exc:  # not UTF-8 or not JSON
             raise SchemaPathError(f"{file}: invalid JSON: {exc}") from exc
-    docs = index_by_id(loaded.values())
+    reader = RefReader(index_by_id(loaded.values()))
     listed = [f for f in loaded if f.parent in (schema_dir, schema_dir / "core")]
     return {
-        schema_name(schema_dir, file): flatten_schema(loaded[file], docs, include_defs=file.parent.name == "core")
+        schema_name(schema_dir, file): _flatten(loaded[file], reader, include_defs=file.parent.name == "core")
         for file in listed
     }

@@ -477,10 +477,18 @@ def _way_to_a_verifier(graph: Graph, lacking: Node | None) -> str:
     )
 
 
+def _no_verifier_words(graph: Graph, node: Node, shortfall: Shortfall) -> str:
+    """The text of a ``NO_VERIFIER`` *shortfall* of *node*: the node or one it rests on has no verifier, or, for a task criterion, none of the verifiers it lists can prove a node it refines (the words of E745 for that pair)."""
+    lacking = graph.find(shortfall.verifier)
+    if node.kind == TASK_CRITERION and lacking is not None and lacking.id != node.id:
+        return refinement.uncovered_words(graph, node, lacking)
+    named = f"{node.kind} {node.id}" + ("" if shortfall.verifier == node.id else f": {shortfall.verifier}")
+    return f"{named} has no verifier to prove it: {_way_to_a_verifier(graph, lacking)}"
+
+
 def _finding(graph: Graph, node: Node, shortfall: Shortfall, owners: OwnerContext) -> SpecError:
     if shortfall.reason == REASON_NO_VERIFIER:
-        lacking = f"{node.kind} {node.id}" + ("" if shortfall.verifier == node.id else f": {shortfall.verifier}")
-        code, message = OBLIGATION_NOT_PROVEN, f"{lacking} has no verifier to prove it: {_way_to_a_verifier(graph, graph.find(shortfall.verifier))}"
+        code, message = OBLIGATION_NOT_PROVEN, _no_verifier_words(graph, node, shortfall)
     elif shortfall.reason == REASON_UNBOUND:
         code, message = OBLIGATION_NOT_PROVEN, f"{node.kind} {node.id}: {unbound_fact(shortfall)}; {_advice(shortfall)}"
     else:

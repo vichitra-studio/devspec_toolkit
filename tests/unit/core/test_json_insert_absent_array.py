@@ -7,6 +7,7 @@ file, by path or by ``--id <node> .<field>``; a property the schema does not dec
 from __future__ import annotations
 
 import json
+import shlex
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ import pytest
 
 from integration._step_gate_support import run_split
 from specdev_tools.core.json_utils import JsonUtilsError, json_insert
-from unit.graph._extension import DATA_PLACE, SCHEMA_PLACE, TABLE, edit, extension_host, read
+from unit.graph._extension import DATA_PLACE, SCHEMA_PLACE, TABLE, edit, extension_host, read, table, table_fields
 from unit.trace._lock_support import ROOT
 
 ITEM = {"id": "amb-token-retention", "description": "How long is a used reset token kept?", "about": [TABLE]}
@@ -61,34 +62,81 @@ def test_a_step_file_without_the_list_its_schema_declares_gets_it_too(host: Path
 
 
 def test_an_array_of_an_item_the_file_does_not_hold_yet_is_created_by_path(host: Path) -> None:
-    assert "aliases" not in read(host, DATA_PLACE)["tables"][0]
-    _insert(host, DATA_PLACE, ".tables[0].aliases", "tbl-token-of-reset")
-    assert read(host, DATA_PLACE)["tables"][0]["aliases"] == ["tbl-token-of-reset"]
+    assert "aliases" not in table(read(host, DATA_PLACE))
+    _insert(host, DATA_PLACE, ".datastores[0].tables[0].aliases", "tbl-token-of-reset")
+    assert table(read(host, DATA_PLACE))["aliases"] == ["tbl-token-of-reset"]
 
 
-@pytest.mark.parametrize("path", [".nonsense", ".tables[0].nonsense"], ids=["at the top", "in an item"])
+@pytest.mark.parametrize("path", [".nonsense", ".datastores[0].tables[0].nonsense"], ids=["at the top", "in an item"])
 def test_a_property_the_schema_does_not_declare_is_refused_in_words_that_say_so(host: Path, path: str) -> None:
+    """R1 #9: `json patch` is refused the same write, so the words do not send the author there: they quote the
+    schema's refusal and name the way that works for a data file of an extension, its schema file."""
     before = (host / "spec" / DATA_PLACE).read_text(encoding="utf-8")
     with pytest.raises(JsonUtilsError) as refused:
         _insert(host, DATA_PLACE, path, ITEM)
     said = str(refused.value)
-    assert path in said and "does not declare" in said and "an array" in said, said
+    assert path in said and "does not declare" in said, said
+    assert "json patch" not in said.replace("`json patch` is refused the same way", ""), said
+    assert "'nonsense' was unexpected" in said and f"declare it in {SCHEMA_PLACE}" in said, said
     assert "Cannot insert into null" not in said and "jq failed" not in said, said
     assert (host / "spec" / DATA_PLACE).read_text(encoding="utf-8") == before
 
 
+def test_the_way_out_of_an_undeclared_property_works_as_said(host: Path) -> None:
+    """Declared in the schema file the words name, the same insert creates the list."""
+    with pytest.raises(JsonUtilsError):
+        _insert(host, DATA_PLACE, ".datastores[0].tables[0].notes", "kept for audits")
+    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema).update(notes={"type": "array", "items": {"type": "string"}}))
+    _insert(host, DATA_PLACE, ".datastores[0].tables[0].notes", "kept for audits")
+    assert table(read(host, DATA_PLACE))["notes"] == ["kept for audits"]
+
+
+def test_an_undeclared_property_of_a_step_file_names_no_json_patch(host: Path) -> None:
+    with pytest.raises(JsonUtilsError) as refused:
+        _insert(host, NFR_FILE, ".nonsense", "x")
+    said = str(refused.value)
+    assert "does not declare" in said and "'nonsense' was unexpected" in said, said
+    assert "json patch" not in said.replace("`json patch` is refused the same way", ""), said
+    assert "specdev json schema" in said, said
+
+
+def test_an_absent_property_the_schema_declares_as_no_array_keeps_the_patch_that_works(capsys: pytest.CaptureFixture[str], host: Path) -> None:
+    """A property the schema declares, as a string here, is set by the `json patch` the words name, and that patch runs."""
+    path = ".datastores[0].tables[0].lifecycle"
+    assert "lifecycle" not in table(read(host, DATA_PLACE))
+    with pytest.raises(JsonUtilsError) as refused:
+        _insert(host, DATA_PLACE, path, "active")
+    said = str(refused.value)
+    command = f"specdev json patch {shlex.quote(str(host / 'spec' / DATA_PLACE))} {shlex.quote(path)} <value>"
+    assert command in said, said
+    code, out, err = run_split(capsys, *shlex.split(command.replace("<value>", "'\"active\"'"))[1:], "--repo-root", str(ROOT))
+    assert code == 0, out + err
+    assert table(read(host, DATA_PLACE))["lifecycle"] == "active"
+
+
+def test_by_id_an_undeclared_field_names_the_schema_file_and_no_json_patch(capsys: pytest.CaptureFixture[str], host: Path) -> None:
+    spec = host / "spec"
+    code, out, err = run_split(
+        capsys, "json", "insert", "--id", TABLE, ".nonsense", '"x"', "--repo-root", str(ROOT), "--spec-root", str(spec), "--git-root", str(host),
+    )
+    said = out + err
+    assert code != 0 and said.startswith("E767 "), said
+    assert "json patch" not in said.replace("`json patch` is refused the same way", ""), said
+    assert "'nonsense' was unexpected" in said and f"declare it in {SCHEMA_PLACE}" in said, said
+
+
 def test_a_path_through_an_index_past_the_end_creates_nothing(host: Path) -> None:
-    """``.tables[9]`` of two tables is no item: nothing is created there (jq would pad the array with nulls)."""
+    """``.datastores[0].tables[9]`` of two tables is no item: nothing is created there (jq would pad the array with nulls)."""
     before = (host / "spec" / DATA_PLACE).read_text(encoding="utf-8")
     with pytest.raises(JsonUtilsError) as refused:
-        _insert(host, DATA_PLACE, ".tables[9].aliases", "x")
+        _insert(host, DATA_PLACE, ".datastores[0].tables[9].aliases", "x")
     assert "is not of type 'object'" not in str(refused.value), str(refused.value)
     assert (host / "spec" / DATA_PLACE).read_text(encoding="utf-8") == before
 
 
 def test_a_field_that_holds_no_array_is_still_refused(host: Path) -> None:
     with pytest.raises(JsonUtilsError) as refused:
-        _insert(host, DATA_PLACE, ".tables[0].name", "x")
+        _insert(host, DATA_PLACE, ".datastores[0].tables[0].name", "x")
     assert "Cannot insert into string" in str(refused.value)
 
 
@@ -100,7 +148,7 @@ def test_by_id_an_absent_array_field_the_schema_declares_is_created(capsys: pyte
         "--repo-root", str(ROOT), "--spec-root", str(spec), "--git-root", str(host),
     )
     assert code == 0, out + err
-    assert read(host, DATA_PLACE)["tables"][0]["aliases"] == ["tbl-token-of-reset"]
+    assert table(read(host, DATA_PLACE))["aliases"] == ["tbl-token-of-reset"]
 
 
 # --- an insert op of `json patch --batch` (the lead's ruling on DEVSPEC-341) ------------------------------------------

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "vc:ext-01-database",
   "title": "ext_01_database",
-  "description": "Extension ext-01-database of the worked example: the datastore of the identity service and the tables that hold a password reset. A host writes a schema like this one beside the data file it describes (spec/extensions/); the toolkit finds it by its file name.",
+  "description": "Extension ext-01-database of the worked example: the datastore of the identity service, the tables it holds for a password reset, how long their rows are kept and what a test checks of them. A host writes a schema like this one beside the data file it describes (spec/extensions/); the toolkit finds it by its file name.",
   "type": "object",
   "properties": {
     "datastores": {
@@ -22,13 +22,14 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "description": "One datastore: what it is called, which engine runs it and the component it belongs to.",
+        "description": "One datastore: what it is called, which engine runs it, the component it belongs to and the tables it holds.",
         "required": [
           "datastore_id",
           "name",
           "engine",
           "description",
-          "derives_from"
+          "derives_from",
+          "tables"
         ],
         "properties": {
           "datastore_id": {
@@ -77,105 +78,189 @@
               "required": true,
               "built": true
             }
+          },
+          "tables": {
+            "type": "array",
+            "minItems": 1,
+            "description": "The tables this datastore holds. A table is something the system must have: it is planned, built and checked like a requirement. It sits inside its datastore: containment is nesting, not a link.",
+            "x-node": {
+              "kind": "table",
+              "role": "obligation-system",
+              "contract": [
+                "name",
+                "description",
+                "columns",
+                "scope",
+                "scope_reason"
+              ],
+              "id": "table_id"
+            },
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "One table: its name, its columns and the requirement it exists for.",
+              "required": [
+                "table_id",
+                "name",
+                "description",
+                "columns",
+                "derives_from"
+              ],
+              "allOf": [
+                {
+                  "$ref": "vc:core:graph#scopeReasonRule"
+                }
+              ],
+              "properties": {
+                "table_id": {
+                  "$ref": "vc:core:atoms#kebabId",
+                  "description": "Unique kebab-case id of the table. Format: tbl-{name}. Example: 'tbl-reset-token'."
+                },
+                "name": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]*$",
+                  "description": "The table name in the database, snake_case."
+                },
+                "description": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "What a row of the table is, in one or two sentences."
+                },
+                "columns": {
+                  "type": "array",
+                  "minItems": 1,
+                  "description": "The columns of the table, in the order of the table definition.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "description": "One column: its name, its type and whether it may be null.",
+                    "required": [
+                      "name",
+                      "type"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "pattern": "^[a-z][a-z0-9_]*$",
+                        "description": "The column name, snake_case."
+                      },
+                      "type": {
+                        "type": "string",
+                        "minLength": 1,
+                        "description": "The column type as the engine names it, for example 'uuid' or 'timestamptz'."
+                      },
+                      "nullable": {
+                        "type": "boolean",
+                        "default": false,
+                        "description": "Whether the column may hold null. Default false."
+                      }
+                    }
+                  }
+                },
+                "term_ref": {
+                  "$ref": "vc:core:collections#canonicalRef",
+                  "description": "The glossary term this table stores, as a canonical ref (kind term). Each ref a table carries is listed in canonical_refs_used."
+                },
+                "lifecycle": {
+                  "$ref": "vc:core:graph#lifecycle",
+                  "description": "Lifecycle state of this table: active (default), deprecated or not_applicable."
+                },
+                "scope": {
+                  "$ref": "vc:core:graph#scope",
+                  "default": "in",
+                  "description": "Delivery scope of this table: 'in' (the default), 'later' or 'out'. 'later' and 'out' require scope_reason."
+                },
+                "scope_reason": {
+                  "$ref": "vc:core:graph#scopeReason",
+                  "description": "Why this table is 'later' or 'out' of scope."
+                },
+                "aliases": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  },
+                  "uniqueItems": true,
+                  "description": "Former ids of this table. Optional."
+                },
+                "derives_from": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  },
+                  "description": "Ids of the functional requirements (step 04) this table exists for.",
+                  "x-link": {
+                    "kinds": [
+                      "fr"
+                    ],
+                    "required": true,
+                    "built": true
+                  }
+                },
+                "verified_by": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  },
+                  "description": "Ids of the fixtures (step 08) or CI jobs (step 12) that prove this table: the cases that show it holds what it must. A table in scope names at least one.",
+                  "x-link": {
+                    "kinds": [
+                      "fixture",
+                      "job"
+                    ],
+                    "required": false
+                  }
+                }
+              }
+            }
           }
         }
       }
     },
-    "tables": {
+    "retention_rules": {
       "type": "array",
       "minItems": 1,
-      "description": "The tables of the datastores. A table is something the system must have: it is planned, built and checked like a requirement.",
+      "description": "How long the rows of a table are kept and what happens to them then. A rule states a rule over the table it names: it constrains it (design 4.4).",
       "x-node": {
-        "kind": "table",
-        "role": "obligation-system",
+        "kind": "retention-rule",
+        "role": "context",
         "contract": [
           "name",
-          "description",
-          "columns",
-          "scope",
-          "scope_reason"
+          "rule"
         ],
-        "id": "table_id"
+        "id": "rule_id"
       },
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "description": "One table: its name, its columns, the datastore it is part of and the requirement it exists for.",
+        "description": "One rule: a short name, the rule as one sentence, and the table it constrains.",
         "required": [
-          "table_id",
+          "rule_id",
           "name",
-          "description",
-          "columns",
-          "derives_from",
-          "part_of"
-        ],
-        "allOf": [
-          {
-            "$ref": "vc:core:graph#scopeReasonRule"
-          }
+          "rule",
+          "constrains"
         ],
         "properties": {
-          "table_id": {
+          "rule_id": {
             "$ref": "vc:core:atoms#kebabId",
-            "description": "Unique kebab-case id of the table. Format: tbl-{name}. Example: 'tbl-reset-token'."
+            "description": "Unique kebab-case id of the rule. Format: ret-{name}. Example: 'ret-member-credential-purge'."
           },
           "name": {
             "type": "string",
-            "pattern": "^[a-z][a-z0-9_]*$",
-            "description": "The table name in the database, snake_case."
+            "minLength": 1,
+            "description": "A short name of the rule."
           },
-          "description": {
+          "rule": {
             "type": "string",
             "minLength": 1,
-            "description": "What a row of the table is, in one or two sentences."
-          },
-          "columns": {
-            "type": "array",
-            "minItems": 1,
-            "description": "The columns of the table, in the order of the table definition.",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "description": "One column: its name, its type and whether it may be null.",
-              "required": [
-                "name",
-                "type"
-              ],
-              "properties": {
-                "name": {
-                  "type": "string",
-                  "pattern": "^[a-z][a-z0-9_]*$",
-                  "description": "The column name, snake_case."
-                },
-                "type": {
-                  "type": "string",
-                  "minLength": 1,
-                  "description": "The column type as the engine names it, for example 'uuid' or 'timestamptz'."
-                },
-                "nullable": {
-                  "type": "boolean",
-                  "default": false,
-                  "description": "Whether the column may hold null. Default false."
-                }
-              }
-            }
-          },
-          "term_ref": {
-            "$ref": "vc:core:collections#canonicalRef",
-            "description": "The glossary term this table stores, as a canonical ref (kind term). Each ref a table carries is listed in canonical_refs_used."
+            "description": "How long the rows are kept and what happens to them then, as one sentence that a test can verify."
           },
           "lifecycle": {
             "$ref": "vc:core:graph#lifecycle",
-            "description": "Lifecycle state of this table: active (default), deprecated or not_applicable."
-          },
-          "scope": {
-            "$ref": "vc:core:graph#scope",
-            "default": "in",
-            "description": "Delivery scope of this table: 'in' (the default), 'later' or 'out'. 'later' and 'out' require scope_reason."
-          },
-          "scope_reason": {
-            "$ref": "vc:core:graph#scopeReason",
-            "description": "Why this table is 'later' or 'out' of scope."
+            "description": "Lifecycle state of this rule: active (default), deprecated or not_applicable."
           },
           "aliases": {
             "type": "array",
@@ -183,57 +268,24 @@
               "$ref": "vc:core:atoms#kebabId"
             },
             "uniqueItems": true,
-            "description": "Former ids of this table. Optional."
+            "description": "Former ids of this rule. Optional."
           },
-          "derives_from": {
+          "constrains": {
             "type": "array",
             "minItems": 1,
             "uniqueItems": true,
             "items": {
               "$ref": "vc:core:atoms#kebabId"
             },
-            "description": "Ids of the functional requirements (step 04) this table exists for.",
+            "description": "Ids of the tables (this extension) whose rows the rule governs.",
             "x-link": {
               "kinds": [
-                "fr"
-              ],
-              "required": true,
-              "built": true
-            }
-          },
-          "part_of": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 1,
-            "uniqueItems": true,
-            "items": {
-              "$ref": "vc:core:atoms#kebabId"
-            },
-            "description": "Id of the datastore of this extension that holds the table.",
-            "x-link": {
-              "kinds": [
-                "datastore"
+                "table"
               ],
               "required": true,
               "same_step_kinds": [
-                "datastore"
+                "table"
               ]
-            }
-          },
-          "verified_by": {
-            "type": "array",
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": {
-              "$ref": "vc:core:atoms#kebabId"
-            },
-            "description": "Ids of the fixtures (step 08) or CI jobs (step 12) that prove this table: the cases that show it holds what it must. A table in scope names at least one.",
-            "x-link": {
-              "kinds": [
-                "fixture",
-                "job"
-              ],
-              "required": false
             }
           }
         }
@@ -268,7 +320,7 @@
   },
   "required": [
     "datastores",
-    "tables",
+    "retention_rules",
     "validation_rules"
   ],
   "allOf": [

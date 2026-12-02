@@ -8,7 +8,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry as _ReferencingRegistry, Resource as _Resource
 from referencing.jsonschema import DRAFT202012 as _DRAFT202012
 
-from .host_schemas import HostSchema, HostSchemas, clear_host_schema_cache, find_host_schemas, missing_schema_text
+from .host_schemas import HostSchema, HostSchemas, RefReader, clear_host_schema_cache, find_host_schemas, missing_schema_text
 
 def _resolve_rel(repo_root: str, rel: str) -> Optional[str]:
     for base in [repo_root, os.getcwd()]:
@@ -34,6 +34,7 @@ class SchemaRegistry:
         self.map = _validate_registry_map(loaded)
         self.store: dict[str, dict] = {}
         self._crawled_registry: _ReferencingRegistry | None = None
+        self._ref_reader: RefReader | None = None
         self._preload_store()
 
     def _preload_store(self) -> None:
@@ -67,6 +68,7 @@ class SchemaRegistry:
         derived.map = {**self.map, **{uri: found.path for uri, found in schemas.items()}}
         derived.store = {**self.store, **{uri: found.schema for uri, found in schemas.items()}}
         derived._crawled_registry = None
+        derived._ref_reader = None
         derived._host_uris = frozenset(schemas)
         derived.spec_root = os.path.realpath(spec_root)
         return derived
@@ -110,6 +112,15 @@ class SchemaRegistry:
         built = _ReferencingRegistry().with_resources(store.items()).crawl()
         self._crawled_registry = built
         return built
+
+    def ref_reader(self) -> RefReader:
+        """The reader of the ``$ref``s of the schemas of this registry (``host_schemas.RefReader``: the validator's reading), built once per instance.
+
+        Raises what ``to_referencing_registry`` raises (nothing is kept then).
+        """
+        if self._ref_reader is None:
+            self._ref_reader = RefReader(self.store, self.to_referencing_registry())
+        return self._ref_reader
 
     def load(self, uri: str) -> dict:
         """Return the schema for *uri*.

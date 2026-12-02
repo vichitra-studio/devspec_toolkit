@@ -25,28 +25,33 @@ import shlex
 from collections import Counter
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
+from specdev_tools.canonical.integrity import used_canonical_refs
 from specdev_tools.core.errors import FindingError, SpecError, make_error
 from specdev_tools.core.json_utils import (
     JQ_INDENT,
     JsonUtilsError,
     check_edit,
+    creates_declared_array,
     delete_text,
     insert_text,
     json_schema_discovery,
     json_write_atomic,
     patch_text,
 )
+from specdev_tools.core.host_schemas import data_file_of, schema_file_of
 from specdev_tools.core.step_paths import EXTENSION_STEP, is_extension_file
 from specdev_tools.graph.build import build_graph
 from specdev_tools.graph.check import check_alias_space
 from specdev_tools.graph.contract import value_at
+from specdev_tools.graph.gitview import host_root_of, names_from_host
 from specdev_tools.graph.ids import check_unique_ids, mint_slug, suggest_prefix
 from specdev_tools.graph.host_kinds import load_kind_registry
 from specdev_tools.graph.kinds import SEED_KIND, KindDecl
 from specdev_tools.graph.lifecycle import LIFECYCLE_KEY
 from specdev_tools.graph.model import Graph, Link, Node, node_label
+from specdev_tools.graph.names import EXTENSION
 from specdev_tools.graph.queries import require_known_step, unknown_node_error
 from specdev_tools.graph.resolve import HISTORY_FIELDS, resolve_graph
 from specdev_tools.trace.computed_fields import COMPUTED_VIEWS
@@ -299,10 +304,13 @@ def _edited(
     return _Edit(rel, new_text, document, node_id, jq_path, tuple(minted))
 
 
-def _plan_delete(spec_root: str, node: Node, content: str, repo_root: str) -> _Edit:
-    """The edit that removes *node* (and so its nested nodes) from its file."""
+def _plan_delete(spec_root: str, node: Node, content: str, repo_root: str, git_root: str | None) -> _Edit:
+    """The edit that removes *node* (and so its nested nodes) from its file; the last entry of the manifest is refused
+    with the way out (``_refuse_last_entry``)."""
     if not node.jq_path:
         raise _refuse(f"{node.id!r} is the whole file {node.file}; delete the file instead", node_id=node.id)
+    if node.kind == EXTENSION and node.step == EXTENSION_STEP and not is_extension_file(os.path.join(spec_root, node.file), spec_root):
+        _refuse_last_entry(spec_root, repo_root, git_root, node, content)
     try:
         new_text = delete_text(content, node.jq_path)
     except JsonUtilsError as error:
@@ -310,36 +318,24 @@ def _plan_delete(spec_root: str, node: Node, content: str, repo_root: str) -> _E
     return _edited(spec_root, node.file, content, new_text, repo_root, node.id, node.jq_path, verb="delete")
 
 
-def _declared_array(spec_root: str, node: Node, field: str, repo_root: str) -> bool:
-    """Whether the schema of the file of *node* declares *field* of the node as an array."""
-    try:
-        found = json.loads(json_schema_discovery(os.path.join(spec_root, node.file), node.jq_path + field, repo_root, spec_root) or "{}")
-    except (JsonUtilsError, ValueError):
-        return False
-    return isinstance(found, dict) and "error" not in found and found.get("type") == "array"
-
-
 _JSON_KINDS = ((bool, "a boolean"), (str, "a string"), (int, "a number"), (float, "a number"), (dict, "an object"))
 
 
-def _insert_target(spec_root: str, node: Node, field: str, content: str, repo_root: str) -> bool:
-    """Whether an ``insert`` into *field* of *node* creates the array (its schema declares an array and the field is absent).
+def _insert_target(spec_root: str, node: Node, field: str, content: str, value: str, is_json: bool, repo_root: str) -> bool:
+    """Whether an ``insert`` of *value* into *field* of *node* creates the array (its schema declares an array and the field is absent).
 
     Decided from the file and the schema before jq runs: a field that holds an array takes the item; an absent field
-    takes it when the schema declares an array there; anything else is refused with a sentence that says what the field
+    is decided as ``json insert`` by path decides it (``creates_declared_array``, its words naming the node and the
+    ``json patch --id`` of the field); a field that holds anything else is refused with a sentence that says what it
     is, so no jq error text is matched.
     """
     current = value_at(json.loads(content), node.jq_path + field)
     if isinstance(current, list):
         return False
-    name = field.lstrip(".")
-    if current is None:
-        if _declared_array(spec_root, node, field, repo_root):
-            return True
-        raise _refuse(
-            f"{node.id!r} has no {name} and its schema does not declare {field} as an array, "
-            "so there is nothing to insert into; set the field with `specdev json patch --id`",
-            node_id=node.id,
+    if current is None:  # a refusal is a JsonUtilsError, which the caller turns into the E767 of the node
+        return creates_declared_array(
+            os.path.join(spec_root, node.file), content, node.jq_path + field, value, is_json, repo_root, spec_root=spec_root,
+            absent=f"{node.id!r} has no {field}", patch=f"specdev json patch --id {node.id} {shlex.quote(field)}", node_path=node.jq_path,
         )
     what = next(label for kind, label in _JSON_KINDS if isinstance(current, kind))
     raise _refuse(
@@ -363,19 +359,20 @@ def _plan_field_write(graph: Graph, spec_root: str, node: Node, content: str, re
             new_text = patch_text(content, path, request.value or "", not request.raw)
         else:
             item = _minted_for_field(graph, decl, field, payload, minted)
-            create = _insert_target(spec_root, node, field, content, repo_root)
-            new_text = insert_text(content, path, request.value or "" if request.raw else json.dumps(item), not request.raw, create=create)
+            value = request.value or "" if request.raw else json.dumps(item)
+            create = _insert_target(spec_root, node, field, content, value, not request.raw, repo_root)
+            new_text = insert_text(content, path, value, not request.raw, create=create)
     except JsonUtilsError as error:
         raise _refuse(str(error), node_id=node.id) from None
     return _edited(spec_root, node.file, content, new_text, repo_root, node.id, node.jq_path, minted, verb=request.action)
 
 
-def _plan_node_edit(graph: Graph, spec_root: str, repo_root: str, request: WriteRequest) -> _Edit:
+def _plan_node_edit(graph: Graph, spec_root: str, repo_root: str, request: WriteRequest, git_root: str | None = None) -> _Edit:
     """The edit of ``patch`` or ``insert`` by id, or ``delete``."""
     node = _node_to_write(graph, request.node_id or "")
     content = _read_file(spec_root, node.file)
     if request.action == "delete":
-        return _plan_delete(spec_root, node, content, repo_root)
+        return _plan_delete(spec_root, node, content, repo_root, git_root)
     return _plan_field_write(graph, spec_root, node, content, repo_root, request)
 
 
@@ -385,13 +382,19 @@ def _minted_for_field(graph: Graph, decl: KindDecl | None, field: str, payload: 
     return with_ids(payload, child, set(graph_known_ids(graph)), minted) if child is not None else payload
 
 
-def _step_file(graph: Graph, spec_root: str, step: str) -> str:
-    """The one spec file of *step*; E706 for a step that does not exist, E767 when it has no file or several.
+def step_files(graph: Graph, spec_root: str, step: str) -> tuple[str, ...]:
+    """The files of *step* present in the spec, the data files of the extensions folder left out: the manifest is the file of step 13."""
+    return tuple(name for name in graph.shape.files_by_step.get(step, ()) if not is_extension_file(os.path.join(spec_root, name), spec_root))
 
-    A data file of the extensions folder is not the file of its step (13): the manifest is, and an extension file is written by ``--id``.
+
+def _step_file(graph: Graph, spec_root: str, step: str) -> str:
+    """The one spec file of *step* (``step_files``); E706 for a step that does not exist, E767 when it has no file or several.
+
+    The data files of the extensions folder are not files of step 13 here: ``_collection_decl`` finds the one that
+    declares a collection the manifest does not have.
     """
     require_known_step(graph, step)
-    files = tuple(name for name in graph.shape.files_by_step.get(step, ()) if not is_extension_file(os.path.join(spec_root, name), spec_root))
+    files = step_files(graph, spec_root, step)
     if len(files) != 1:
         what = "has no file in this spec" if not files else f"has several files ({', '.join(files)}); write by --id into one of them"
         raise _refuse(f"step {step} {what}")
@@ -443,73 +446,141 @@ def _collection_decl(repo_root: str, spec_root: str, step: str, path: str, spec_
     raise _refuse(f"step {step} has no node collection {path}; its collections: {names}")
 
 
-_EXTENSION_KIND = "extension"
-_NONE_REQUIRED = "none-required"
-RATIONALE_PLACEHOLDER = "<why the project needs this extension>"
+# --- the entries of the manifest of step 13 ---------------------------------------------------------------------------
+
+_EXTENSIONS_REQUIRED, _NONE_REQUIRED = "extensions-required", "none-required"
+FIRST_RATIONALE = "<why the project needs this extension>"
+"""The placeholder of the rationale in the ops printed for the first entry of a ``none-required`` manifest."""
+LAST_RATIONALE = "<why no domain needs an extension now>"
+"""The placeholder of the rationale in the ops printed for the last entry of an ``extensions-required`` manifest."""
+_DECISION, _ENTRIES, _LABELS = "extension_decision", "extensions", "canonical_refs_used"
 
 
-def _canonical_refs_of(value: Any) -> list[dict[str, Any]]:
-    """The canonical refs (a ``*_ref`` object whose ``id`` starts ``cn:``) *value* holds, at any depth, in the order met."""
-    found: list[dict[str, Any]] = []
-    if isinstance(value, dict):
-        for key, held in value.items():
-            if key.endswith("_ref") and isinstance(held, dict) and str(held.get("id", "")).startswith("cn:"):
-                found.append(held)
-            found.extend(_canonical_refs_of(held))
-    elif isinstance(value, list):
-        for held in value:
-            found.extend(_canonical_refs_of(held))
-    return found
+def _shown_from_host(spec_root: str, repo_root: str, git_root: str | None) -> tuple[str, str]:
+    """The spec folder as a command run from the host root names it (``spec``), and the three roots so named
+    (``--repo-root ./devspec_toolkit --spec-root spec --git-root .``), so that a printed command runs as printed there."""
+    spec_shown, toolkit = names_from_host(host_root_of(spec_root, git_root), spec_root, repo_root)
+    return spec_shown, f"--repo-root {shlex.quote(toolkit)} --spec-root {shlex.quote(spec_shown)} --git-root ."
 
 
-def _refuse_entry_of_none_required(content: str, rel: str, item: dict[str, Any], decl: KindDecl, spec_shown: str, roots_shown: str) -> None:
-    """E767 for the first entry of a manifest whose decision is ``none-required`` (DEVSPEC-341, the operator's ruling).
+def _schema_constraint(spec_root: str, rel: str, path: str, keyword: str, repo_root: str) -> Any:
+    """The value of the constraint *keyword* the schema of *rel* sets at *path* (``json_schema_discovery``); ``None`` when it sets none."""
+    try:
+        found = json.loads(json_schema_discovery(os.path.join(spec_root, rel), path, repo_root, spec_root) or "{}")
+    except (JsonUtilsError, ValueError):
+        return None
+    return found.get(keyword) if isinstance(found, dict) and "error" not in found else None
 
-    An insert changes no recorded decision as a side effect: the words say why the entry is refused and give the way
-    out, one ``json patch --batch`` that changes the decision, its rationale, the entries and ``canonical_refs_used``
-    together (every op a ``patch`` of the whole value, so it holds whether the arrays are there or not), then the
-    ``attest`` of the entry, with the roots as named from the host root (*roots_shown*), so that it runs as printed
-    there.  The one placeholder of the ops is the rationale.  Nothing for any other status.
+
+def _refuse_decision_change(
+    spec_root: str, repo_root: str, rel: str, content: str, verb: str, *,
+    status: str, placeholder: str, entries: list[Any], labels: list[Any], opening: str, then: str,
+) -> NoReturn:
+    """E767 for a write of an entry of the manifest *rel* that would change its recorded decision (DEVSPEC-341, the
+    operator's ruling): no decision is changed as a side effect of an insert or a delete.
+
+    The words are *opening* (why the write is refused), then the one ``json patch --batch`` that writes the decision
+    *status*, its rationale (*placeholder*, the one placeholder of the ops, with the length the schema asks), the
+    *entries* and the *labels* together (every op a ``patch`` of the whole value, so it holds whether the arrays are
+    there or not), then *then* (the commands that follow the batch).  The ops are checked against the schema first,
+    the rationale as the file has it: a write the schema refuses for another cause is refused with that cause, so
+    the printed ops run once the rationale is filled in.
     """
     document = json.loads(content)
-    decision = document.get("extension_decision") if isinstance(document, dict) else None
-    if not isinstance(decision, dict) or decision.get("status") != _NONE_REQUIRED:
-        return
-    entries = [*(document.get("extensions") or []), item]
-    labels = list(document.get("canonical_refs_used") or [])
-    labels += [ref for ref in _canonical_refs_of(item) if all(ref.get("id") != held.get("id") for held in labels if isinstance(held, dict))]
+    candidate = {**document, _DECISION: {**document[_DECISION], "status": status}, _ENTRIES: entries, _LABELS: labels}
+    try:
+        check_edit(rel, content, json.dumps(candidate, indent=JQ_INDENT, ensure_ascii=False) + "\n", repo_root, command=f"json {verb}", spec_root=spec_root)
+    except JsonUtilsError as error:
+        raise _refuse(str(error)) from None
     ops = [
-        {"op": "patch", "path": ".extension_decision.status", "value": "extensions-required"},
-        {"op": "patch", "path": ".extension_decision.rationale", "value": RATIONALE_PLACEHOLDER},
-        {"op": "patch", "path": ".extensions", "value": entries},
-        {"op": "patch", "path": ".canonical_refs_used", "value": labels},
+        {"op": "patch", "path": f".{_DECISION}.status", "value": status},
+        {"op": "patch", "path": f".{_DECISION}.rationale", "value": placeholder},
+        {"op": "patch", "path": f".{_ENTRIES}", "value": entries},
+        {"op": "patch", "path": f".{_LABELS}", "value": labels},
     ]
-    entry_id = item.get(decl.id_field or "") or "<extension-id>"
+    least = _schema_constraint(spec_root, rel, f".{_DECISION}.rationale", "minLength", repo_root)
+    length = f" (at least {least} characters)" if isinstance(least, int) else ""
     raise _refuse(
-        f"the decision of {rel} is {_NONE_REQUIRED} (.extension_decision.status), which allows no entry in .extensions, "
-        "so the entry is not inserted and nothing was written. The first entry changes that decision, its rationale and "
-        "the canonical labels it uses (canonical_refs_used) in one write. Write these operations into a file, with the "
-        f"rationale in place of {RATIONALE_PLACEHOLDER}:\n"
-        f"{json.dumps(ops, ensure_ascii=False)}\n"
-        f"then run `specdev json patch {spec_shown}/{rel} --batch <ops-file>` and `specdev attest {entry_id} --yes {roots_shown}`",
-        node_id=entry_id if entry_id != "<extension-id>" else None,
+        f"{opening} Write these operations into a file, with the rationale{length} in place of {placeholder}:\n"
+        f"{json.dumps(ops, ensure_ascii=False)}\nthen run {then}"
     )
 
 
-def _roots_shown(repo_root: str, spec_root: str, git_root: str | None) -> str:
-    """The three roots as a command run from the host root names them: ``--repo-root ./devspec_toolkit --spec-root spec --git-root .``."""
-    from specdev_tools.canonical.integrity import toolkit_from_host
-    from specdev_tools.graph.gitview import host_root_of
+def _refuse_first_entry(
+    spec_root: str, repo_root: str, git_root: str | None, rel: str, content: str, item: dict[str, Any], entry_id: str,
+) -> None:
+    """E767 for the first entry of a manifest whose decision is ``none-required``; nothing for any other status.
 
-    toolkit = toolkit_from_host(host_root_of(spec_root, git_root), repo_root)
-    return f"--repo-root {shlex.quote(toolkit)} --spec-root {shlex.quote(_spec_shown(spec_root, git_root))} --git-root ."
+    The way out writes the decision ``extensions-required``, the entry, and the labels the manifest lists with the
+    entry's own added once, then accepts the entry's links with ``attest``.
+    """
+    document = json.loads(content)
+    if document.get(_DECISION, {}).get("status") != _NONE_REQUIRED:
+        return
+    listed = list(document.get(_LABELS) or [])
+    ids = {label.get("id") for label in listed if isinstance(label, dict)}
+    added = [ref for ref_id, ref in used_canonical_refs(item).items() if ref_id not in ids]
+    spec_shown, roots = _shown_from_host(spec_root, repo_root, git_root)
+    _refuse_decision_change(
+        spec_root, repo_root, rel, content, "insert",
+        status=_EXTENSIONS_REQUIRED, placeholder=FIRST_RATIONALE, entries=[*(document.get(_ENTRIES) or []), item], labels=listed + added,
+        opening=(
+            f"the decision of {rel} is {_NONE_REQUIRED} (.{_DECISION}.status), which allows no entry in .{_ENTRIES}, so the "
+            "entry is not inserted and nothing was written. The first entry changes that decision, its rationale and the "
+            f"canonical labels it uses ({_LABELS}) in one write."
+        ),
+        then=f"`specdev json patch {spec_shown}/{rel} --batch <ops-file>` and `specdev attest {entry_id} --yes {roots}`",
+    )
 
 
-def _spec_shown(spec_root: str, git_root: str | None) -> str:
-    """The spec folder as a command run from the host root names it (``spec``, ``sub/spec``)."""
-    from specdev_tools.graph.gitview import host_root_of, relative_inside
+def _refuse_last_entry(spec_root: str, repo_root: str, git_root: str | None, node: Node, content: str) -> None:
+    """E767 for the delete of the last entry of a manifest whose decision is ``extensions-required`` (R4 #1); nothing
+    when other entries stay or the decision is another.
 
-    return relative_inside(host_root_of(spec_root, git_root), spec_root) or os.path.basename(os.path.abspath(spec_root))
+    The way out writes the decision ``none-required``, no entry, and the labels the rest of the manifest still uses,
+    then removes the extension's files that are there (``git rm``) and the lock entries of their links (``attest --prune``).
+    """
+    document = json.loads(content)
+    remaining = [entry for entry in document.get(_ENTRIES) or [] if not (isinstance(entry, dict) and entry.get("extension_id") == node.id)]
+    if remaining or document.get(_DECISION, {}).get("status") != _EXTENSIONS_REQUIRED:
+        return
+    used = set(used_canonical_refs({**document, _ENTRIES: []}))
+    labels = [label for label in document.get(_LABELS) or [] if not (isinstance(label, dict) and str(label.get("id", "")).startswith("cn:")) or label["id"] in used]
+    spec_shown, roots = _shown_from_host(spec_root, repo_root, git_root)
+    files = [f"{spec_shown}/{place}" for place in (schema_file_of(node.id), data_file_of(node.id)) if os.path.isfile(os.path.join(spec_root, place))]
+    remove = f", remove the extension's files with `git rm {' '.join(shlex.quote(file) for file in files)}`" if files else ""
+    _refuse_decision_change(
+        spec_root, repo_root, node.file, content, "delete",
+        status=_NONE_REQUIRED, placeholder=LAST_RATIONALE, entries=[], labels=labels,
+        opening=(
+            f"the decision of {node.file} is {_EXTENSIONS_REQUIRED} (.{_DECISION}.status), which needs at least one entry in "
+            f".{_ENTRIES}, and {node.id} is the last entry, so it is not deleted and nothing was written. Removing the last "
+            f"entry changes that decision to {_NONE_REQUIRED}, its rationale and the canonical labels ({_LABELS}) in one write."
+        ),
+        then=(
+            f"`specdev json patch {spec_shown}/{node.file} --batch <ops-file>`{remove} and drop the lock entries of the "
+            f"links of its nodes with `specdev attest --prune {roots}`"
+        ),
+    )
+
+
+def _refuse_minted_against_pattern(spec_root: str, repo_root: str, rel: str, path: str, decl: KindDecl, payload: dict[str, Any], item: dict[str, Any]) -> None:
+    """E767 when the new item *payload* has no id and the id made for it (in *item*) does not match the pattern the
+    schema of *rel* sets on its id field (R2 #4): the item is refused naming the pattern, not given an id the schema
+    refuses.  An entry of the manifest is told the form of an extension id, which names its two files."""
+    if decl.id_field is None or payload.get(decl.id_field):
+        return
+    pattern = _schema_constraint(spec_root, rel, f"{path}.{decl.id_field}", "pattern", repo_root)
+    if not isinstance(pattern, str) or re.search(pattern, str(item[decl.id_field])):
+        return
+    form = (
+        " (ext-NN-<topic>, NN its number in two digits: the id names the extension's two files, "
+        "extensions/ext_NN_<topic>.schema.json and extensions/ext_NN_<topic>.json)"
+    ) if decl.kind == EXTENSION else ""
+    raise _refuse(
+        f"the new {decl.kind} has no {decl.id_field}, and none is made for it: the schema requires {decl.id_field} to "
+        f"match {pattern}{form}; give the item its {decl.id_field}"
+    )
 
 
 def _plan_step_insert(graph: Graph, spec_root: str, repo_root: str, request: WriteRequest, git_root: str | None = None) -> _Edit:
@@ -522,7 +593,7 @@ def _plan_step_insert(graph: Graph, spec_root: str, repo_root: str, request: Wri
     rel = _step_file(graph, spec_root, step)
     if not _COLLECTION_PATH.match(path):
         raise _refuse(f"the collection path {path!r} must be a plain jq path such as .functional_requirements")
-    data_file, decl = _collection_decl(repo_root, spec_root, step, path, _spec_shown(spec_root, git_root))
+    data_file, decl = _collection_decl(repo_root, spec_root, step, path, _shown_from_host(spec_root, repo_root, git_root)[0])
     rel = data_file or rel
     if decl.map_keyed:
         raise _refuse(f"{path} is a map keyed by id, and `specdev json insert --step` does not add to a map")
@@ -534,9 +605,10 @@ def _plan_step_insert(graph: Graph, spec_root: str, repo_root: str, request: Wri
         raise _refuse(problem, code="E768")
     minted: list[str] = []
     item = with_ids(payload, decl, set(graph_known_ids(graph)), minted)
+    _refuse_minted_against_pattern(spec_root, repo_root, rel, path, decl, payload, item)
     content = _read_file(spec_root, rel)
-    if data_file is None and step == EXTENSION_STEP and decl.kind == _EXTENSION_KIND:
-        _refuse_entry_of_none_required(content, rel, item, decl, _spec_shown(spec_root, git_root), _roots_shown(repo_root, spec_root, git_root))
+    if data_file is None and step == EXTENSION_STEP and decl.kind == EXTENSION:
+        _refuse_first_entry(spec_root, repo_root, git_root, rel, content, item, str(item[decl.id_field]))
     try:
         new_text = insert_text(content, path, json.dumps(item), True, create=True)
     except JsonUtilsError as error:
@@ -662,7 +734,7 @@ def _plan_edit(graph: Graph, spec_root: str, repo_root: str, request: WriteReque
         raise ValueError(f"action must be one of {', '.join(ACTIONS)}, not {request.action!r}")
     if request.step is not None:
         return _plan_step_insert(graph, spec_root, repo_root, request, git_root)
-    return _plan_node_edit(graph, spec_root, repo_root, request)
+    return _plan_node_edit(graph, spec_root, repo_root, request, git_root)
 
 
 def _apply_edit(

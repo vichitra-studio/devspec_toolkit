@@ -152,7 +152,7 @@ def _drop_id(path: Path) -> None:
 
 REFUSALS = {
     "not JSON": (_not_json, ["is not JSON"]),
-    "not a JSON Schema": (_set(("properties", "tables", "type"), "arrray"), ["is not a valid JSON Schema", "'arrray'", "/properties/tables/type"]),
+    "not a JSON Schema": (_set(("properties", "datastores", "items", "properties", "tables", "type"), "arrray"), ["is not a valid JSON Schema", "'arrray'", "/properties/datastores/items/properties/tables/type"]),
     "no $id": (_drop_id, ['has no "$id"', f'"$id": "{URI}"']),
     "an $id that is not its file name's": (_set(("$id",), "vc:ext-01-db"), ['has the "$id" "vc:ext-01-db"', f'its file name gives "$id": "{URI}"']),
     "the $id of a toolkit schema": (_set(("$id",), "vc:core:atoms"), ['the "$id" of a toolkit schema ("vc:core:atoms")', f'"$id": "{URI}"']),
@@ -222,13 +222,13 @@ def test_a_host_schema_that_refs_three_core_schemas_validates_its_file(tmp_path:
     assert all(ref in text for ref in ('"vc:core:atoms#kebabId"', '"vc:core:graph#scopeReasonRule"', '"vc:core:step-base"'))
     data = _data(spec)
     assert validate_data_against_schema(str(ROOT), data, str(spec)) == []
-    data["tables"][0]["columns"] = "x"                      # the schema's own keyword
-    data["tables"][0]["table_id"] = "Not Kebab"             # vc:core:atoms#kebabId
-    data["tables"][1].pop("scope_reason")                   # vc:core:graph#scopeReasonRule (scope is later)
+    data["datastores"][0]["tables"][0]["columns"] = "x"                      # the schema's own keyword
+    data["datastores"][0]["tables"][0]["table_id"] = "Not Kebab"             # vc:core:atoms#kebabId
+    data["datastores"][0]["tables"][1].pop("scope_reason")                   # vc:core:graph#scopeReasonRule (scope is later)
     data["owner"] = "nobody"                                # vc:core:step-base (owner enum)
     found = {path for path, _message in validate_data_against_schema(str(ROOT), data, str(spec))}
     # jsonschema may add findings of its own (the root's unevaluated properties when a branch fails): the four written here are held
-    assert {("owner",), ("tables", 0, "columns"), ("tables", 0, "table_id"), ("tables", 1)} <= found
+    assert {("owner",), ("datastores", 0, "tables", 0, "columns"), ("datastores", 0, "tables", 0, "table_id"), ("datastores", 0, "tables", 1)} <= found
 
 
 def test_without_the_spec_root_the_extension_schema_is_not_found_and_the_text_names_the_folder(tmp_path: Path) -> None:
@@ -339,21 +339,21 @@ def test_schema_discovery_answers_for_an_extension_file(tmp_path: Path) -> None:
     spec = _spec(tmp_path / "spec")
     data_file = str(spec / "extensions" / DATA_NAME)
     top = json.loads(json_schema_discovery(data_file, ".", str(ROOT)) or "{}")
-    assert {"datastores", "tables", "validation_rules", "owner"} <= set(top)  # its own sections and step-base's
-    columns = json.loads(json_schema_discovery(data_file, ".tables[0].columns", str(ROOT)) or "{}")
+    assert {"datastores", "retention_rules", "validation_rules", "owner"} <= set(top)  # its own sections and step-base's
+    columns = json.loads(json_schema_discovery(data_file, ".datastores[0].tables[0].columns", str(ROOT)) or "{}")
     assert columns["type"] == "array" and columns["minItems"] == 1
-    table_id = json.loads(json_schema_discovery(data_file, ".tables[0].table_id", str(ROOT), spec_root=str(spec)) or "{}")
+    table_id = json.loads(json_schema_discovery(data_file, ".datastores[0].tables[0].table_id", str(ROOT), spec_root=str(spec)) or "{}")
     assert table_id["type"] == "string" and "pattern" in table_id  # resolved through vc:core:atoms#kebabId
     assert json_utils.resolve_schema_path(data_file, str(ROOT)) == str(_schema_path(spec))
 
 
 def test_the_json_schema_command_answers_on_the_path_of_an_extension_file(tmp_path: Path) -> None:
     spec = _spec(tmp_path / "spec")
-    code, output = run_cli("json", "schema", str(spec / "extensions" / DATA_NAME), ".tables", "--repo-root", str(ROOT))
+    code, output = run_cli("json", "schema", str(spec / "extensions" / DATA_NAME), ".datastores[0].tables", "--repo-root", str(ROOT))
     assert code == 0, output
     assert json.loads(output)["type"] == "array"
     _schema_path(spec).unlink()
-    code, output = run_cli("json", "schema", str(spec / "extensions" / DATA_NAME), ".tables", "--repo-root", str(ROOT))
+    code, output = run_cli("json", "schema", str(spec / "extensions" / DATA_NAME), ".datastores[0].tables", "--repo-root", str(ROOT))
     assert code == 1 and SCHEMA_PLACE in output  # X9: the text names the place of the missing schema
     assert "Traceback" not in output
 
@@ -361,11 +361,11 @@ def test_the_json_schema_command_answers_on_the_path_of_an_extension_file(tmp_pa
 def test_a_write_to_an_extension_file_is_checked_against_its_schema(tmp_path: Path) -> None:
     spec = _spec(tmp_path / "spec")
     data_file = spec / "extensions" / DATA_NAME
-    with pytest.raises(JsonUtilsError, match=r"\.tables\[0\]\.columns: 'x' is not of type 'array'"):
-        json_utils.json_patch(str(data_file), ".tables[0].columns", '"x"', repo_root=str(ROOT))
+    with pytest.raises(JsonUtilsError, match=r"\.datastores\[0\]\.tables\[0\]\.columns: 'x' is not of type 'array'"):
+        json_utils.json_patch(str(data_file), ".datastores[0].tables[0].columns", '"x"', repo_root=str(ROOT))
     assert "reset_tokens" not in data_file.read_text(encoding="utf-8")
-    json_utils.json_patch(str(data_file), ".tables[0].name", '"reset_tokens"', repo_root=str(ROOT))
-    assert _data(spec)["tables"][0]["name"] == "reset_tokens"
+    json_utils.json_patch(str(data_file), ".datastores[0].tables[0].name", '"reset_tokens"', repo_root=str(ROOT))
+    assert _data(spec)["datastores"][0]["tables"][0]["name"] == "reset_tokens"
 
 
 def test_check_edit_takes_the_spec_root_for_a_path_relative_to_it(tmp_path: Path) -> None:
@@ -374,7 +374,7 @@ def test_check_edit_takes_the_spec_root_for_a_path_relative_to_it(tmp_path: Path
     relative = f"extensions/{DATA_NAME}"
     content = (spec / relative).read_text(encoding="utf-8")
     broken = _data(spec)
-    broken["tables"][0]["columns"] = "x"
+    broken["datastores"][0]["tables"][0]["columns"] = "x"
     check_edit(relative, content, content, str(ROOT), spec_root=str(spec))
     with pytest.raises(JsonUtilsError, match="'x' is not of type 'array'"):
         check_edit(relative, content, json.dumps(broken), str(ROOT), spec_root=str(spec))
@@ -498,9 +498,9 @@ def test_by_its_path_alone_the_data_file_of_a_spec_folder_called_extensions_is_r
     """Z2(c): never "move this file there" for a file that is where it belongs."""
     spec = _spec(tmp_path / "host" / "extensions")
     data_file = spec / "extensions" / DATA_NAME
-    assert json.loads(json_schema_discovery(str(data_file), ".tables", str(ROOT)))["type"] == "array"
-    json_utils.json_patch(str(data_file), ".tables[0].name", '"reset_tokens"', repo_root=str(ROOT))
-    assert json.loads(data_file.read_text(encoding="utf-8"))["tables"][0]["name"] == "reset_tokens"
+    assert json.loads(json_schema_discovery(str(data_file), ".datastores[0].tables", str(ROOT)))["type"] == "array"
+    json_utils.json_patch(str(data_file), ".datastores[0].tables[0].name", '"reset_tokens"', repo_root=str(ROOT))
+    assert json.loads(data_file.read_text(encoding="utf-8"))["datastores"][0]["tables"][0]["name"] == "reset_tokens"
     assert schema_violations(str(ROOT), _data(spec), str(spec)) == []
 
 
@@ -607,7 +607,7 @@ def test_a_host_schema_may_ref_another_host_schema_after_the_toolkit_registry_wa
         "$id": "vc:ext-02-cache",
         "type": "object",
         "required": ["caches"],
-        "properties": {"$schema": {"type": "string"}, "caches": {"type": "array", "items": {"$ref": f"{URI}#/properties/tables/items/properties/columns"}}},
+        "properties": {"$schema": {"type": "string"}, "caches": {"type": "array", "items": {"$ref": f"{URI}#/properties/datastores/items/properties/tables/items/properties/columns"}}},
     }), encoding="utf-8")
     good = {"$schema": "vc:ext-02-cache", "caches": [[{"name": "cache_key", "type": "text"}]]}
     assert validate_data_against_schema(str(ROOT), good, str(spec)) == []
@@ -650,9 +650,9 @@ def test_json_schema_and_json_patch_on_a_data_file_whose_schema_is_missing_both_
     data_file = str(spec / "extensions" / DATA_NAME)
     _schema_path(spec).unlink()
     with pytest.raises(JsonUtilsError) as unresolved:
-        json_schema_discovery(data_file, ".tables", str(ROOT))
+        json_schema_discovery(data_file, ".datastores[0].tables", str(ROOT))
     with pytest.raises(JsonUtilsError) as refused:
-        json_utils.json_patch(data_file, ".tables[0].name", '"reset_tokens"', repo_root=str(ROOT))
+        json_utils.json_patch(data_file, ".datastores[0].tables[0].name", '"reset_tokens"', repo_root=str(ROOT))
     for text in (str(unresolved.value), str(refused.value)):
         assert SCHEMA_PLACE in text and "tools/schema_registry.json" not in text, text
         assert text.startswith("Could not "), text  # a refusal opens as every refusal of these two commands does at 673b5fa
@@ -673,16 +673,16 @@ def test_json_patch_and_json_schema_do_not_judge_a_data_file_by_the_schema_of_an
     spec = _spec(tmp_path / "spec")
     (spec / "extensions" / "ext_02_cache.schema.json").write_text(json.dumps({"$id": "vc:ext-02-cache", "type": "object"}), encoding="utf-8")
     data_file = spec / "extensions" / DATA_NAME
-    json_utils.json_patch(str(data_file), ".tables[0].name", '"reset_tokens"', repo_root=str(ROOT))  # its own schema: written
-    assert json.loads(data_file.read_text(encoding="utf-8"))["tables"][0]["name"] == "reset_tokens"
+    json_utils.json_patch(str(data_file), ".datastores[0].tables[0].name", '"reset_tokens"', repo_root=str(ROOT))  # its own schema: written
+    assert json.loads(data_file.read_text(encoding="utf-8"))["datastores"][0]["tables"][0]["name"] == "reset_tokens"
     document = json.loads(data_file.read_text(encoding="utf-8"))
     document["$schema"] = "vc:ext-02-cache"  # accepted, and it would let any write through
     data_file.write_text(json.dumps(document), encoding="utf-8")
     before = data_file.read_text(encoding="utf-8")
     with pytest.raises(JsonUtilsError) as refused:
-        json_utils.json_patch(str(data_file), ".tables[0].name", '"tokens"', repo_root=str(ROOT))
+        json_utils.json_patch(str(data_file), ".datastores[0].tables[0].name", '"tokens"', repo_root=str(ROOT))
     with pytest.raises(JsonUtilsError) as unresolved:
-        json_schema_discovery(str(data_file), ".tables", str(ROOT))
+        json_schema_discovery(str(data_file), ".datastores[0].tables", str(ROOT))
     for text in (str(refused.value), str(unresolved.value)):
         assert f"extensions/{DATA_NAME}" in text and URI in text and "vc:ext-02-cache" in text, text
         assert text.startswith("Could not "), text
@@ -856,8 +856,8 @@ def test_json_patch_and_json_schema_on_the_right_data_file_are_unchanged_by_the_
     check_edit(str(data_file), content, content, str(ROOT), spec_root=str(spec))
     check_edit(f"extensions/{DATA_NAME}", content, content, str(ROOT), spec_root=str(spec))
     assert "tables" in json_schema_discovery(str(data_file), ".", str(ROOT), str(spec))
-    json_utils.json_patch(str(data_file), ".tables[0].name", '"reset_tokens"', repo_root=str(ROOT))
-    assert json.loads(data_file.read_text(encoding="utf-8"))["tables"][0]["name"] == "reset_tokens"
+    json_utils.json_patch(str(data_file), ".datastores[0].tables[0].name", '"reset_tokens"', repo_root=str(ROOT))
+    assert json.loads(data_file.read_text(encoding="utf-8"))["datastores"][0]["tables"][0]["name"] == "reset_tokens"
 
 
 def test_a_write_by_a_relative_path_into_a_nested_extensions_folder_is_not_a_write_to_the_data_file(tmp_path: Path) -> None:
@@ -913,7 +913,7 @@ def test_the_right_data_file_is_read_and_written_however_its_path_is_typed(monke
         typed = _typed(monkeypatch, tmp_path, spec, form, data_file)
         root = ("--repo-root", str(ROOT))
         runs = {
-            "json schema": run_cli("json", "schema", typed, ".tables", *root),
+            "json schema": run_cli("json", "schema", typed, ".datastores[0].tables", *root),
             "json patch": run_cli("json", "patch", typed, ".datastores[0].name", '"Identity database"', *root),
             "json insert": run_cli("json", "insert", typed, ".validation_rules", json.dumps(NEW_RULE), *root),
             "json delete": run_cli("json", "delete", typed, ".validation_rules[0]", *root),
@@ -962,7 +962,7 @@ def test_a_write_named_relative_to_a_spec_folder_called_extensions_is_judged_by_
     content = (spec / "extensions" / DATA_NAME).read_text(encoding="utf-8")
     check_edit(f"extensions/{DATA_NAME}", content, content, str(ROOT), spec_root=str(spec))
     broken = json.loads(content)
-    broken["tables"][0]["columns"] = "x"
+    broken["datastores"][0]["tables"][0]["columns"] = "x"
     with pytest.raises(JsonUtilsError) as refused:
         check_edit(f"extensions/{DATA_NAME}", content, json.dumps(broken), str(ROOT), spec_root=str(spec))
     assert "columns" in str(refused.value) and "move this file" not in str(refused.value), str(refused.value)

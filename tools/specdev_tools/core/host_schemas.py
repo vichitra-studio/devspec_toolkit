@@ -13,7 +13,8 @@ step-13 validator reports why: no reader of the toolkit ever meets such a schema
 
 The spec root is always an argument: the step gate reads a head tree and a baseline tree in one process, so nothing
 here remembers "the" spec root.  This module imports nothing of the toolkit but ``step_paths``, so
-both schema resolvers (the URI map of ``registry`` and the ``$id`` index of ``json_utils``) can use it.
+both schema resolvers (the URI map of ``registry`` and the ``$id`` index of ``json_utils``) can use it, and so can
+every reader of a ``$ref``: ``RefReader`` is the one reading of a ``$ref`` the toolkit has.
 """
 from __future__ import annotations
 
@@ -23,15 +24,18 @@ import re
 import threading
 from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import unquote, urldefrag, urljoin
 
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 from jsonschema_specifications import REGISTRY as _META_SCHEMAS
-from referencing import Registry, Resource
-from referencing.exceptions import InvalidAnchor, NoSuchAnchor, PointerToNowhere, Unresolvable
+from referencing import Registry
+from referencing.exceptions import Unresolvable
 from referencing.jsonschema import DRAFT202012
+
+if TYPE_CHECKING:
+    from referencing._core import Resolved
 
 from .step_paths import EXTENSION_FILE_SUFFIX, EXTENSIONS_DIR_NAME, is_extension_file, same_folder
 
@@ -278,33 +282,61 @@ def find_host_schemas(spec_root: str | None, toolkit_uris: Collection[str] = ())
     schema_files = tuple(name for name in names if name.endswith(SCHEMA_SUFFIX))
     data_files = tuple(name for name in names if name.endswith(DATA_SUFFIX) and not name.endswith(SCHEMA_SUFFIX))
     documents = _scan(folder, schema_files)
+    named = {name: extension_id for name in schema_files if (extension_id := extension_id_of(name)) is not None}
     folder_documents = {  # what the validator's registry can hold: a document under the $id its file name gives
         uri_of(extension_id): documents[name][0]
-        for name in schema_files
-        if (extension_id := extension_id_of(name)) is not None and isinstance(documents[name][0], dict)
-        and documents[name][0].get("$id") == uri_of(extension_id)
+        for name, extension_id in named.items()
+        if isinstance(documents[name][0], dict) and documents[name][0].get("$id") == uri_of(extension_id)
     }
-    accepted: dict[str, HostSchema] = {}
-    refused: dict[str, str] = {}
-    for name in schema_files:
-        extension_id = extension_id_of(name)
-        if extension_id is None:
+    refused = {name: reason for name in named if (reason := _own_reason(name, named, documents, toolkit_uris))}
+    for name in named:
+        refs = documents[name][2]
+        if name in refused or refs is None:
             continue
-        document, reason, refs = documents[name]
-        if isinstance(document, dict):  # a missing $id is said first: with no $id the file names no schema at all
-            expected = uri_of(extension_id)
-            reason = (
-                _no_id(document, expected) or reason or _wrong_id(document, expected, toolkit_uris)
-                or (refs.self_reference if refs else None)
-                or (_checked_once("loop", refs, folder_documents, (), lambda: _folder_loop(refs, folder_documents)) if refs else None)
-                or (_checked_once("refs", refs, folder_documents, toolkit_uris, lambda: _unresolved_ref(refs, folder_documents, toolkit_uris)) if refs else None)
-            )
+        reason = (
+            _checked_once("loop", refs, folder_documents, (), lambda: _folder_loop(refs, folder_documents))
+            or _refused_target(refs, folder_documents, named, refused)
+            or _checked_once("refs", refs, folder_documents, toolkit_uris, lambda: _unresolved_ref(refs, folder_documents, toolkit_uris))
+        )
         if reason:
             refused[name] = reason
-        else:
-            uri = uri_of(extension_id)
-            accepted[uri] = HostSchema(uri, os.path.join(os.path.abspath(folder), name), document)
-    return HostSchemas(accepted, refused, schema_files, data_files)
+    _refuse_what_depends_on_the_refused(named, documents, folder_documents, refused)
+    accepted = {
+        uri_of(extension_id): HostSchema(uri_of(extension_id), os.path.join(os.path.abspath(folder), name), documents[name][0])
+        for name, extension_id in named.items()
+        if name not in refused
+    }
+    return HostSchemas(accepted, {name: refused[name] for name in named if name in refused}, schema_files, data_files)
+
+
+def _own_reason(name: str, named: Mapping[str, str], documents: Mapping[str, tuple[Any, str | None, _Refs | None]], toolkit_uris: Collection[str]) -> str | None:
+    """Why the schema file *name* is refused for what it holds itself, whatever the other files of the folder are; ``None`` when nothing.
+
+    A missing ``$id`` is said first: with no ``$id`` the file names no schema at all.
+    """
+    document, reason, refs = documents[name]
+    if not isinstance(document, dict):
+        return reason
+    expected = uri_of(named[name])
+    return (
+        _no_id(document, expected) or reason or _wrong_id(document, expected, toolkit_uris)
+        or (_taken_id(name, named, documents, toolkit_uris) if refs else None)
+        or (refs.self_reference if refs else None)
+    )
+
+
+def _refuse_what_depends_on_the_refused(
+    named: Mapping[str, str], documents: Mapping[str, tuple[Any, str | None, _Refs | None]], folder: Mapping[str, Any], refused: dict[str, str],
+) -> None:
+    """Add to *refused* each schema file whose ``$ref`` reaches a refused one, until none is left (a chain of files is refused file by file)."""
+    changed = True
+    while changed:
+        changed = False
+        for name in named:
+            refs = documents[name][2]
+            if name not in refused and refs is not None and (reason := _refused_target(refs, folder, named, refused)):
+                refused[name] = reason
+                changed = True
 
 
 def clear_host_schema_cache() -> None:
@@ -349,8 +381,14 @@ def _signature(folder: str, schema_files: tuple[str, ...]) -> tuple:
     return tuple(parts)
 
 
+_TOO_DEEP = "is nested too deep to be read: its objects and arrays go down more levels than the toolkit can follow"
+
+
 def _read_schema(path: str) -> tuple[Any, str | None]:
-    """The document of the schema file *path* and, when it cannot serve as a schema, the reason (``None`` when it can)."""
+    """The document of the schema file *path* and, when it cannot serve as a schema, the reason (``None`` when it can).
+
+    A file nested too deep to be read or checked gives no document: no other reader may walk it either.
+    """
     try:
         with open(path, encoding="utf-8") as handle:
             document = json.load(handle)
@@ -358,6 +396,8 @@ def _read_schema(path: str) -> tuple[Any, str | None]:
         return None, f"cannot be read: {error.strerror or error}"
     except ValueError as error:  # json.JSONDecodeError and UnicodeDecodeError
         return None, f"is not JSON: {error}"
+    except RecursionError:
+        return None, _TOO_DEEP
     if not isinstance(document, dict):
         return document, 'is not a JSON object: an extension schema must be a JSON object with an "$id"'
     dialect = document.get("$schema", DRAFT_2020_12)
@@ -371,6 +411,8 @@ def _read_schema(path: str) -> tuple[Any, str | None]:
     except SchemaError as error:
         where = "/".join(str(part) for part in error.absolute_path)
         return document, f"is not a valid JSON Schema: {error.message}" + (f" (at /{where})" if where else "")
+    except RecursionError:
+        return None, _TOO_DEEP
     return document, None
 
 
@@ -393,33 +435,153 @@ def _wrong_id(document: dict[str, Any], expected: str, toolkit_uris: Collection[
     return None
 
 
+# --- the one reading of a "$ref" ---------------------------------------------------------------------------------------
+
+_IN_VALUE = (
+    "additionalProperties", "contains", "contentSchema", "else", "if", "items", "not", "propertyNames", "then",
+    "unevaluatedItems", "unevaluatedProperties",
+)
+"""Keywords whose value is one schema."""
+_IN_SUBARRAY = ("allOf", "anyOf", "oneOf", "prefixItems")
+"""Keywords whose value is a list of schemas."""
+_IN_SUBVALUES = ("$defs", "definitions", "dependentSchemas", "patternProperties", "properties")
+"""Keywords whose value maps names to schemas.  The three lists are the places of a subschema in draft 2020-12, as
+``referencing`` reads them: every other keyword (``default``, ``const``, ``examples``, ``x-node`` ...) holds a value."""
+_REF_KEYWORDS = ("$ref", "$dynamicRef")
+"""The keywords that name another schema.  A ``$dynamicRef`` is read where it stands, as a ``$ref`` is: the schema it
+names before any dynamic scope (the one the validator starts from)."""
+
+
+def pointer_token(token: str) -> str:
+    """*token* as one reference token of a JSON pointer (RFC 6901 §3): ``~`` and ``/`` escaped."""
+    return token.replace("~", "~0").replace("/", "~1")
+
+
+def _subschemas(node: Any, pointer: str, base: str) -> Iterator[tuple[str, str, dict[str, Any]]]:
+    """Every schema of *node* that is an object, *node* first, in document order: (its JSON pointer, the base URI in force there, the schema).
+
+    *pointer* and *base* are those of *node*.  A ``$id`` below the top sets the base of its schema and of everything
+    under it (JSON Schema 2020-12 §8.2.1), as ``referencing`` sets it.
+    """
+    if not isinstance(node, dict):
+        return
+    if pointer and isinstance(node.get("$id"), str):
+        base = urljoin(base, node["$id"])
+    yield pointer, base, node
+    for key in _IN_SUBVALUES:
+        value = node.get(key)
+        if isinstance(value, dict):
+            for name, sub in value.items():
+                yield from _subschemas(sub, f"{pointer}/{pointer_token(key)}/{pointer_token(str(name))}", base)
+    for key in _IN_SUBARRAY:
+        value = node.get(key)
+        if isinstance(value, list):
+            for index, sub in enumerate(value):
+                yield from _subschemas(sub, f"{pointer}/{key}/{index}", base)
+    for key in _IN_VALUE:
+        yield from _subschemas(node.get(key), f"{pointer}/{key}", base)
+
+
+@dataclass(frozen=True)
+class SchemaPlace:
+    """Where a schema lies among the documents a ``RefReader`` reads: the URI of its document (its key among them), its
+    JSON pointer in that document, and the base URI in force there (the nearest ``$id`` above it, or the document's URI)."""
+
+    document: str
+    pointer: str
+    base: str
+
+
+class RefReader:
+    """The one reading of a ``$ref``, for every reader of a schema: the validator's.
+
+    A ``$ref`` (and a ``$dynamicRef``) is read by ``referencing``, as ``jsonschema`` reads it when it validates a
+    document: against the base URI in force where it stands (a nested ``$id`` sets it), with its JSON pointer
+    percent-decoded (RFC 6901 §6), into a schema that a document names inside itself with an ``$id``, and into the
+    meta-schemas of JSON Schema, which the validator knows without being given them.  The acceptance of an extension
+    schema, the walk of the kinds it declares, the sections step 13 asks of it, the canonical refs of a data file and the
+    flattened paths of the schema-change rows all ask this class and read no ``$ref`` themselves, so what one of them
+    accepts, the others read the same way.
+
+    *documents* maps the URI of each document to it.  *registry* is the ``referencing`` registry they are read in
+    (``SchemaRegistry.to_referencing_registry``); without one, each document is read as draft 2020-12.
+    """
+
+    def __init__(self, documents: Mapping[str, Any], registry: Registry | None = None) -> None:
+        self._documents = documents
+        found = registry if registry is not None else Registry().with_resources(
+            (uri, DRAFT202012.create_resource(document)) for uri, document in documents.items()
+        ).crawl()
+        self._registry = found.combine(_META_SCHEMAS)
+        self._places: dict[int, SchemaPlace] | None = None
+
+    def knows(self, uri: str) -> bool:
+        """Whether a schema has the URI *uri*: a document, a schema a document names with an ``$id``, or a meta-schema."""
+        return uri in self._registry
+
+    def lookup(self, ref: str, base: str) -> Resolved:
+        """What *ref* names, read against the base URI *base*.
+
+        Raises ``referencing.exceptions.Unresolvable`` (``PointerToNowhere``, ``NoSuchAnchor`` ... for a URI that is
+        known and a fragment that names nothing in it), and ``ValueError`` or ``TypeError`` for a pointer token that
+        cannot index the value it meets (a word into a list, any token into a string).
+        """
+        return self._registry.resolver(base_uri=base).lookup(ref)
+
+    def place_of(self, schema: Any) -> SchemaPlace | None:
+        """Where *schema* (a schema of one of the documents: the very object) lies; ``None`` for any other object."""
+        if self._places is None:
+            self._places = {
+                id(node): SchemaPlace(uri, pointer, base)
+                for uri, document in self._documents.items()
+                for pointer, base, node in _subschemas(document, "", uri)
+            }
+        return self._places.get(id(schema))
+
+    def target(self, ref: str, base: str, holder: Any = None) -> tuple[Any, SchemaPlace] | None:
+        """The schema *ref* names and where it lies; ``None`` when it names nothing, or nothing of the documents (a meta-schema).
+
+        *ref* is read against the base in force at *holder*, the schema that holds it, when *holder* is a schema of
+        the documents (the very object), and against *base* otherwise.
+        """
+        held = self.place_of(holder) if holder is not None else None
+        try:
+            found = self.lookup(ref, held.base if held is not None else base)
+        except (Unresolvable, ValueError, TypeError):
+            return None
+        place = self.place_of(found.contents)
+        return (found.contents, place) if place is not None else None
+
+    @staticmethod
+    def uri_named(ref: str, base: str) -> tuple[str, str]:
+        """``(URI, fragment)`` that *ref* names read against *base*, the fragment percent-decoded: the first step of
+        ``referencing.Resolver.lookup``, for the words of a finding and for a URI no schema has."""
+        if ref.startswith("#"):
+            return base, unquote(ref[1:])
+        uri, fragment = urldefrag(urljoin(base, ref))
+        return uri, unquote(fragment)
+
+
 # --- the references of a schema (DEVSPEC-338, DEVSPEC-339) ------------------------------------------------------------
 
-_SCHEMA_MAPS = ("properties", "patternProperties", "$defs", "definitions", "dependentSchemas")
-"""Keywords whose value maps names to schemas."""
-_SCHEMA_LISTS = ("allOf", "anyOf", "oneOf", "prefixItems")
-"""Keywords whose value is a list of schemas."""
 _IN_PLACE = ("allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas")
 """The keywords that apply a schema to the instance itself (not to a property or an item of it): a definition that
 reaches itself through these and ``$ref`` alone is never judged (``_self_reference``)."""
-_SCHEMA_ONES = (
-    "items", "additionalItems", "additionalProperties", "unevaluatedItems", "unevaluatedProperties",
-    "contains", "propertyNames", "not", "if", "then", "else", "contentSchema",
-)
-"""Keywords whose value is one schema.  Every other keyword (``default``, ``const``, ``examples``, ``x-node`` ...) holds a value, not a schema."""
 
 
 @dataclass(frozen=True)
 class _Refs:
     """What the references of one schema document are, read once per state of its file.
 
-    ``sites`` is every ``$ref`` at a schema place, in document order: (the JSON pointer of the ``$ref`` keyword, the
-    base URI it is read against, the ``$ref`` as written).  ``self_reference`` is the reason of a definition that
-    refers to itself in place, or ``None``.
+    ``sites`` is every ``$ref`` and ``$dynamicRef`` at a schema place, in document order: (the JSON pointer of the
+    keyword, the base URI it is read against, the reference as written).  ``ids`` is every ``$id`` below the top:
+    (the JSON pointer of the keyword, the URI it gives its schema).  ``self_reference`` is the reason of a definition
+    that refers to itself in place, or ``None``.
     """
 
     uri: str
     sites: tuple[tuple[str, str, str], ...]
+    ids: tuple[tuple[str, str], ...]
     self_reference: str | None
 
 
@@ -429,60 +591,42 @@ def _with_refs(name: str, document: Any, reason: str | None) -> tuple[Any, str |
     if reason is not None or extension_id is None or not isinstance(document, dict):
         return document, reason, None
     uri = uri_of(extension_id)
+    places = list(_subschemas(document, "", uri))
     sites = tuple(
-        (f"{pointer}/$ref", base, node["$ref"]) for pointer, base, node in _subschemas(document, "", uri) if isinstance(node.get("$ref"), str)
+        (f"{pointer}/{keyword}", base, node[keyword]) for pointer, base, node in places for keyword in _REF_KEYWORDS if isinstance(node.get(keyword), str)
     )
-    return document, reason, _Refs(uri, sites, _self_reference(uri, {uri: document}))
+    ids = tuple((f"{pointer}/$id", base) for pointer, base, node in places if pointer and isinstance(node.get("$id"), str))
+    return document, reason, _Refs(uri, sites, ids, _self_reference(uri, {uri: document}))
 
 
-def _escape(token: str) -> str:
-    return token.replace("~", "~0").replace("/", "~1")
+def _taken_id(name: str, named: Mapping[str, str], documents: Mapping[str, tuple[Any, str | None, _Refs | None]], toolkit_uris: Collection[str]) -> str | None:
+    """Why a ``$id`` inside the schema file *name* gives its schema a URI another schema has; ``None`` when none does.
+
+    A URI names one schema: the crawl of the validator's registry would put the inner schema in the place of the other
+    (a toolkit schema, then read so for every step file; another extension's; the file's own).  The words are those of a
+    wrong ``$id`` at the top (``_wrong_id``), with the pointer of the ``$id``.
+    """
+    own = documents[name][2]
+    taken = {uri: "of a toolkit schema" for uri in toolkit_uris}
+    for other, extension_id in named.items():
+        place = f"{EXTENSIONS_DIR_NAME}/{other}"
+        refs = documents[other][2]
+        taken[uri_of(extension_id)] = "of this file itself" if other == name else f"of the schema {place}"
+        if other != name and refs is not None:
+            taken.update({uri: f"of the schema {place}" for _pointer, uri in refs.ids})
+    for pointer, uri in own.ids if own is not None else ():
+        if uri in taken:
+            return (
+                f'has at {pointer} the "$id" {taken[uri]} ("{uri}"); a "$id" inside a file gives its schema that URI, '
+                "and a URI names one schema: remove it, or give it a URI no other schema has"
+            )
+    return None
 
 
-def _subschemas(node: Any, pointer: str, base: str) -> Iterator[tuple[str, str, dict[str, Any]]]:
-    """Every schema of *node* that is an object, *node* first, in document order: (its JSON pointer, its base URI, the schema)."""
-    if not isinstance(node, dict):
-        return
-    if pointer and isinstance(node.get("$id"), str):
-        base = urljoin(base, node["$id"])
-    yield pointer, base, node
-    for key in _SCHEMA_MAPS:
-        value = node.get(key)
-        if isinstance(value, dict):
-            for name, sub in value.items():
-                yield from _subschemas(sub, f"{pointer}/{_escape(key)}/{_escape(str(name))}", base)
-    for key in (*_SCHEMA_LISTS, *_SCHEMA_ONES):
-        value = node.get(key)
-        if isinstance(value, list) and (key in _SCHEMA_LISTS or key == "items"):  # "items" as a list: the form before 2020-12
-            for index, sub in enumerate(value):
-                yield from _subschemas(sub, f"{pointer}/{key}/{index}", base)
-        elif isinstance(value, dict) and key in _SCHEMA_ONES:
-            yield from _subschemas(value, f"{pointer}/{key}", base)
-
-
-def _split(ref: str, base: str) -> tuple[str, str]:
-    """``(URI, fragment)`` that *ref*, read against *base*, names: the reading of ``referencing`` (the validator's)."""
-    if ref.startswith("#"):
-        return base, unquote(ref[1:])
-    uri, fragment = urldefrag(urljoin(base, ref))
-    return uri, unquote(fragment)
-
-
-_NOWHERE = object()
-
-
-def _at(document: Any, pointer: str) -> Any:
-    """What the JSON pointer *pointer* names in *document*; ``_NOWHERE`` when it names nothing."""
-    node = document
-    for raw in pointer.split("/")[1:] if pointer else ():
-        token = raw.replace("~1", "/").replace("~0", "~")
-        if isinstance(node, dict) and token in node:
-            node = node[token]
-        elif isinstance(node, list) and token.isdigit() and int(token) < len(node):
-            node = node[int(token)]
-        else:
-            return _NOWHERE
-    return node
+def _wording_of(keywords: list[str]) -> str:
+    """The keywords a loop runs through, for its words: the ones that apply in place, or the reference keyword alone."""
+    in_place = [word for word in keywords if word not in _REF_KEYWORDS]
+    return " and ".join(dict.fromkeys(in_place or keywords))
 
 
 def _self_reference(uri: str, documents: Mapping[str, Any]) -> str | None:
@@ -494,92 +638,97 @@ def _self_reference(uri: str, documents: Mapping[str, Any]) -> str | None:
     it.  A schema that refers to itself below ``properties`` or ``items`` (a tree) reaches a smaller part of the
     instance each time and is no such schema.  Only a loop through a schema of *uri* is its mistake (a loop of another
     file alone is that file's).  The words name the keywords the loop runs through and the other files it runs through;
-    the definition named is the first one of *uri* the walk of the file in document order finds on a loop.
+    the definition named is the first one of *uri* the walk of the file in document order finds on a loop.  Each
+    reference is read by ``RefReader``, against the base in force where it stands.
     """
-    anchors: dict[str, dict[str, str]] = {}
+    reader = RefReader(documents)
+    Step = tuple[dict[str, Any], str, SchemaPlace | None]  # (the schema it leads to, the keyword, the place of the reference)
 
-    def anchor(of: str, name: str) -> str | None:
-        if of not in anchors:
-            anchors[of] = {
-                node["$anchor"]: pointer for pointer, _base, node in _subschemas(documents[of], "", of) if isinstance(node.get("$anchor"), str)
-            }
-        return anchors[of].get(name)
-
-    Node = tuple[str, str]  # (the URI of a schema file, the JSON pointer of a schema in it)
-
-    def edges(at: Node) -> list[tuple[Node, str, Node | None]]:
-        """(the schema it leads to, the keyword, the place of the ``$ref``) of each step in place from the schema *at*."""
-        of, pointer = at
-        node = _at(documents[of], pointer)
-        if not isinstance(node, dict):
-            return []
-        found: list[tuple[Node, str, Node | None]] = []
-        ref = node.get("$ref")
-        if isinstance(ref, str):
-            target_uri, fragment = _split(ref, of)
-            if target_uri in documents:
-                target = fragment if fragment.startswith("/") or not fragment else anchor(target_uri, fragment)
-                if target is not None and isinstance(_at(documents[target_uri], target), dict):
-                    found.append(((target_uri, target), "$ref", (of, f"{pointer}/$ref")))
+    def edges(node: dict[str, Any]) -> list[Step]:
+        """Each step in place from the schema *node*."""
+        at = reader.place_of(node)
+        found: list[Step] = []
+        for keyword in _REF_KEYWORDS:
+            ref = node.get(keyword)
+            hit = reader.target(ref, at.base, node) if isinstance(ref, str) and at is not None else None
+            if hit is not None and isinstance(hit[0], dict):
+                found.append((hit[0], keyword, SchemaPlace(at.document, f"{at.pointer}/{keyword}", at.base)))
         for keyword in _IN_PLACE:
             value = node.get(keyword)
-            if keyword in _SCHEMA_LISTS and isinstance(value, list):
-                found.extend(((of, f"{pointer}/{keyword}/{index}"), keyword, None) for index, branch in enumerate(value) if isinstance(branch, dict))
-            elif keyword in _SCHEMA_MAPS and isinstance(value, dict):
-                found.extend(
-                    ((of, f"{pointer}/{keyword}/{_escape(str(name))}"), keyword, None) for name, branch in value.items() if isinstance(branch, dict)
-                )
-            elif isinstance(value, dict) and keyword not in _SCHEMA_LISTS and keyword not in _SCHEMA_MAPS:
-                found.append(((of, f"{pointer}/{keyword}"), keyword, None))
+            branches = value if isinstance(value, list) else value.values() if keyword in _IN_SUBVALUES and isinstance(value, dict) else [value]
+            found.extend((branch, keyword, None) for branch in branches if isinstance(branch, dict))
         return found
 
-    def place(at: Node) -> str:
-        return at[1] if at[0] == uri else f"{schema_place_of(at[0]) or at[0]} {at[1]}"
+    def place(at: SchemaPlace) -> str:
+        return at.pointer if at.document == uri else f"{schema_place_of(at.document) or at.document} {at.pointer}"
 
-    done: set[Node] = set()
-    for pointer, _base, _node in _subschemas(documents[uri], "", uri):
-        start = (uri, pointer)
-        if start in done:
+    def loop_words(loop: list[dict[str, Any]], keywords: list[str], site: SchemaPlace | None, target: dict[str, Any]) -> str | None:
+        places = [reader.place_of(node) for node in loop]
+        own = [found for found in places if found is not None and found.document == uri]
+        if not own:
+            return None  # a loop of another file alone: that file's mistake
+        target_place = reader.place_of(target)
+        named = target_place if target_place is not None and target_place.document == uri else own[0]
+        others = list(dict.fromkeys(schema_place_of(found.document) or found.document for found in places if found is not None and found.document != uri))
+        by_way = f" by way of {' and '.join(others)}" if others else ""
+        closing = f' (the "{site.pointer.rsplit("/", 1)[1]}" at {place(site)})' if site else ""
+        return f'has the definition "#{named.pointer}", which refers to itself through {_wording_of(keywords)}{by_way}{closing}, so no item can be judged by it'
+
+    done: set[int] = set()
+    for _pointer, _base, start in _subschemas(documents[uri], "", uri):
+        if id(start) in done:
             continue
-        path: list[tuple[Node, Iterator[tuple[Node, str, Node | None]], str]] = [(start, iter(edges(start)), "")]
-        on_path = {start}  # path: (schema, the steps left from it, the keyword that led to it)
+        path: list[tuple[dict[str, Any], Iterator[Step], str]] = [(start, iter(edges(start)), "")]
+        on_path = {id(start)}  # path: (schema, the steps left from it, the keyword that led to it)
         while path:
             at, steps, _via = path[-1]
             step = next(steps, None)
             if step is None:
                 path.pop()
-                on_path.discard(at)
-                done.add(at)
+                on_path.discard(id(at))
+                done.add(id(at))
                 continue
             target, keyword, site = step
-            if target in on_path:
-                first = next(index for index, frame in enumerate(path) if frame[0] == target)
-                loop = [frame[0] for frame in path[first:]]
-                own = [node for node in loop if node[0] == uri]
-                if not own:
-                    continue  # a loop of another file alone: that file's mistake
-                named = target if target[0] == uri else own[0]
-                keywords = [frame[2] for frame in path[first + 1:]] + [keyword]
-                through = " and ".join(dict.fromkeys(word for word in keywords if word != "$ref")) or "$ref"
-                others = list(dict.fromkeys(schema_place_of(node[0]) or node[0] for node in loop if node[0] != uri))
-                by_way = f" by way of {' and '.join(others)}" if others else ""
-                closing = f' (the "$ref" at {place(site)})' if site else ""
-                return (
-                    f'has the definition "#{named[1]}", which refers to itself through {through}{by_way}{closing}, '
-                    "so no item can be judged by it"
-                )
-            if target not in done:
-                on_path.add(target)
+            if id(target) in on_path:
+                first = next(index for index, frame in enumerate(path) if frame[0] is target)
+                words = loop_words([frame[0] for frame in path[first:]], [frame[2] for frame in path[first + 1:]] + [keyword], site, target)
+                if words:
+                    return words
+                continue
+            if id(target) not in done:
+                on_path.add(id(target))
                 path.append((target, iter(edges(target)), keyword))
     return None
 
 
 def _folder_loop(refs: _Refs, folder: Mapping[str, Any]) -> str | None:
     """``_self_reference`` of the schema *refs* tells of over every extension schema of the folder (*folder*: URI to
-    document); ``None`` at once when no ``$ref`` of it names another schema of the folder."""
-    if refs.uri not in folder or not any(_split(ref, base)[0] in folder and _split(ref, base)[0] != refs.uri for _p, base, ref in refs.sites):
+    document); ``None`` at once when no reference of it names another schema of the folder."""
+    named = {RefReader.uri_named(ref, base)[0] for _pointer, base, ref in refs.sites}
+    if refs.uri not in folder or not any(uri in folder and uri != refs.uri for uri in named):
         return None
     return _self_reference(refs.uri, folder)
+
+
+def _refused_target(refs: _Refs, folder: Mapping[str, Any], named: Mapping[str, str], refused: Mapping[str, str]) -> str | None:
+    """The reason when a reference of the schema *refs* tells of names a refused schema of the folder; ``None`` when none does.
+
+    The validator's registry holds no refused schema, so such a reference would resolve to nothing when the data file
+    is validated: the referring file is refused instead, with words that send the author to the file at fault.
+    """
+    refused_uris = {uri_of(extension_id): f"{EXTENSIONS_DIR_NAME}/{name}" for name, extension_id in named.items() if name in refused}
+    if not refused_uris:
+        return None
+    reader = RefReader(folder)
+    for pointer, base, ref in refs.sites:
+        hit = reader.target(ref, base)
+        uri = hit[1].document if hit is not None else RefReader.uri_named(ref, base)[0]
+        if uri in refused_uris and uri != refs.uri:
+            return (
+                f"refers at {pointer} ({json.dumps(ref)}) to the schema {refused_uris[uri]}, which is refused: "
+                "correct that file first (its own finding says why)"
+            )
+    return None
 
 
 _REF_CHECKS: dict[tuple[str, int, int], tuple[_Refs, Collection[str], tuple[Any, ...], str | None]] = {}
@@ -606,42 +755,35 @@ def _checked_once(check: str, refs: _Refs, folder: Mapping[str, Any], toolkit: C
 
 
 def _unresolved_ref(refs: _Refs, folder: Mapping[str, Any], toolkit: Collection[str]) -> str | None:
-    """The reason when a ``$ref`` of the schema *refs* tells of resolves to nothing; ``None`` when each one resolves.
+    """The reason when a reference of the schema *refs* tells of resolves to nothing; ``None`` when each one resolves.
 
     *folder* maps the URI of each extension schema of the folder to its document.  *toolkit* is what the caller
-    handed as the toolkit (``find_host_schemas``): the documents of its URIs, its URIs alone, or nothing.  A ``$ref``
-    is read as the validator reads it (``referencing``); the meta-schemas of JSON Schema, which the validator knows
-    without being given them, resolve.
+    handed as the toolkit (``find_host_schemas``): the documents of its URIs, its URIs alone, or nothing.  Each
+    reference is read by ``RefReader`` (the validator's reading): one into a meta-schema of JSON Schema is judged as
+    any other.
     """
-    documents = {uri: value for uri, value in toolkit.items() if isinstance(value, dict)} if isinstance(toolkit, Mapping) else {}
-    resources = {uri: DRAFT202012.create_resource(document) for uri, document in folder.items()}
-    for _pointer, base, ref in refs.sites:
-        target = _split(ref, base)[0]
-        if target in documents and target not in resources:
-            resources[target] = Resource.from_contents(documents[target], default_specification=DRAFT202012)
-    registry = Registry().with_resources(resources.items()).crawl()  # the crawl knows a schema a file names inside itself ("$id")
+    named = [(pointer, base, ref, *RefReader.uri_named(ref, base)) for pointer, base, ref in refs.sites]
+    documents = dict(folder)
+    if isinstance(toolkit, Mapping):
+        documents.update({uri: toolkit[uri] for *_site, uri, _fragment in named if uri not in documents and isinstance(toolkit.get(uri), dict)})
+    reader = RefReader(documents)
     misses: list[tuple[str, str, str]] = []
-    for pointer, base, ref in refs.sites:
-        target, fragment = _split(ref, base)
-        if target not in registry:
-            if not (target in toolkit or not toolkit or target in _META_SCHEMAS):  # else: the toolkit has it and gave no document, or there is no toolkit
+    for pointer, base, ref, target, fragment in named:
+        if not reader.knows(target):
+            if toolkit and target not in toolkit:  # else: the toolkit has it and gave no document, or there is no toolkit
                 misses.append((pointer, ref, _no_such_uri(target)))
             continue
         try:
-            registry.resolver(base_uri=base).lookup(ref)
-        except Unresolvable as error:
-            if not isinstance(error, (PointerToNowhere, NoSuchAnchor, InvalidAnchor)):
-                where = _no_such_uri(target)
-            elif target == refs.uri:
-                where = f"this file has nothing at #{fragment}"
-            else:
-                where = f'the schema "{target}" has nothing at #{fragment}'
-            misses.append((pointer, ref, where))
+            reader.lookup(ref, base)
+        except (Unresolvable, ValueError, TypeError):
+            where = "this file has nothing at" if target == refs.uri else f'the schema "{target}" has nothing at'
+            misses.append((pointer, ref, f"{where} #{fragment}"))
     if not misses:
         return None
     pointer, ref, where = misses[0]
-    more = f"; {len(misses) - 1} more \"$ref\" of this file resolve to nothing" if len(misses) > 1 else ""
-    return f'has a "$ref" that resolves to nothing at {pointer} ({json.dumps(ref)}): {where}{more}'
+    more = len(misses) - 1
+    tail = f'; {more} more "$ref" of this file resolve{"s" if more == 1 else ""} to nothing' if more else ""
+    return f'has a "{pointer.rsplit("/", 1)[1]}" that resolves to nothing at {pointer} ({json.dumps(ref)}): {where}{tail}'
 
 
 def _no_such_uri(uri: str) -> str:

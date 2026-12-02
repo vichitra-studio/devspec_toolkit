@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from integration._extension_life import edit, example_host, specdev
-from unit.graph._extension import DATA_PLACE, SCHEMA_PLACE, SECOND_DATA_PLACE, SECOND_SCHEMA_PLACE, STEP_13
+from unit.graph._extension import DATA_PLACE, SCHEMA_PLACE, SECOND_DATA_PLACE, SECOND_SCHEMA_PLACE, STEP_13, TABLES_POINTER, tables
 from unit.trace._lock_support import ROOT
 
 NAMED = "#/$defs/named"
@@ -47,7 +47,7 @@ def _schema(host: Path) -> Path:
 
 
 def _item(schema: dict[str, Any]) -> dict[str, Any]:
-    return schema["properties"]["tables"]["items"]
+    return tables(schema)["items"]
 
 
 def _bounded(host: Path, *argv: str) -> tuple[int, str]:
@@ -157,8 +157,8 @@ UNRESOLVED: dict[str, tuple[str, tuple[str, ...]]] = {
     "a core URI with a pointer to nothing": ("vc:core:atoms#/$defs/nothing", ('"vc:core:atoms"', "#/$defs/nothing")),
 }
 PLACES: dict[str, tuple[Any, str]] = {
-    "no item holds it": (lambda schema, ref: _item(schema)["properties"].update(extra={"$ref": ref}), "/properties/tables/items/properties/extra/$ref"),
-    "an item holds it": (lambda schema, ref: _item(schema)["properties"]["name"].update({"$ref": ref}), "/properties/tables/items/properties/name/$ref"),
+    "no item holds it": (lambda schema, ref: _item(schema)["properties"].update(extra={"$ref": ref}), f"{TABLES_POINTER}/items/properties/extra/$ref"),
+    "an item holds it": (lambda schema, ref: _item(schema)["properties"]["name"].update({"$ref": ref}), f"{TABLES_POINTER}/items/properties/name/$ref"),
 }
 
 

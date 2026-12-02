@@ -4,8 +4,10 @@ Shared by the prose check (a leaf that is a fixed value) and the no-dangling adv
 """
 from __future__ import annotations
 
+import os
 from typing import Any
 
+from specdev_tools.core.host_schemas import extension_id_of, uri_of
 from specdev_tools.core.schema_nav import child_schema, effective_schema
 from specdev_tools.graph.contract import path_steps
 from specdev_tools.graph.model import Graph, Node
@@ -58,8 +60,15 @@ def alternatives_of(schema: dict[str, Any], resolve: Any, _depth: int = 0) -> li
     return [{**own, **alternative} for branch in branches for alternative in alternatives_of(branch, resolve, _depth + 1)]
 
 
+def _naming(graph: Graph, node: Node) -> Any:
+    """The document whose ``$schema`` names the schema of the file of *node*: for a node of an extension, the URI its file name gives (``core.host_schemas``: the data file is judged by that schema and by no other), whatever ``$schema`` the file writes; else the file itself."""
+    decl = graph.decls.get(node.kind)
+    extension_id = extension_id_of(os.path.basename(node.file)) if decl is not None and decl.host else None
+    return {"$schema": uri_of(extension_id)} if extension_id is not None else graph.documents.get(node.file)
+
+
 class SchemaSlots:
-    """The effective schema of a node or leaf, read from the ``$schema`` of its file; the schema of each file is loaded once."""
+    """The effective schema of a node or leaf, read from the schema of its file (``_naming``); the schema of each file is loaded once."""
 
     def __init__(self, repo_root: str, spec_root: str | None = None) -> None:
         self._resolver = SchemaResolverCtx(repo_root, spec_root)
@@ -68,7 +77,7 @@ class SchemaSlots:
     def _loaded(self, graph: Graph, node: Node) -> tuple[Any, Any]:
         """The raw schema of the file of *node* and its ``$ref`` resolver (``(None, None)`` when there is none); loaded once per file."""
         if node.file not in self._files:
-            document = graph.documents.get(node.file)
+            document = _naming(graph, node)
             raw = self._resolver.load_raw_schema(document) if isinstance(document, dict) else None
             self._files[node.file] = (raw, self._resolver.make_resolve_fn(raw)) if raw is not None else (None, None)
         return self._files[node.file]

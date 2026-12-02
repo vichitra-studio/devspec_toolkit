@@ -347,20 +347,38 @@ def test_insert_creates_the_first_item_of_an_array_field_the_schema_declares(hos
 
 
 def test_insert_into_a_field_the_schema_does_not_have_is_refused_naming_the_field(host: Path) -> None:
+    """The field is named as the author named it, relative to the node; `json patch --id` is refused the same way, so
+    the words send the author to the fields the schema declares (`json schema`), which do not hold it."""
     before = _snapshot(host)
     status, out = _run(host, "insert", "--id", FR_REQUEST, ".nope", '"x"')
-    assert status == 1 and out.startswith("E767") and "jq" not in out
-    assert f"{FR_REQUEST!r} has no nope and its schema does not declare .nope as an array" in out
+    assert status == 1 and out.startswith("E767"), out
+    assert f"{FR_REQUEST!r} has no .nope" in out and "does not declare .nope" in out, out
+    assert ".functional_requirements" not in out and "jq" not in out and "Cannot insert" not in out, out
+    assert "`json patch` is refused the same way" in out and "`specdev json schema <file> <path>`" in out, out
+    patched, said = _run(host, "patch", "--id", FR_REQUEST, ".nope", '"x"')
+    assert patched != 0 and said.startswith("E767"), said
+    index = [item["fr_id"] for item in _doc(host, FR_FILE)["functional_requirements"]].index(FR_REQUEST)
+    listed, schema = run_cli("json", "schema", str(host / "spec" / FR_FILE), f".functional_requirements[{index}]", "--repo-root", str(ROOT))
+    declared = json.loads(schema)["allowed_properties"] if listed == 0 else []
+    assert "statement" in declared and "nope" not in declared, schema
     assert _snapshot(host) == before
 
 
 def test_insert_into_a_free_form_object_field_that_is_absent_is_refused_before_jq_makes_an_array(host: Path) -> None:
-    """H1-5(a): the schema of ``.security.token_permissions`` is a free-form object; only the declared-array check keeps jq from creating an array there."""
+    """H1-5(a): the schema of ``.security.token_permissions`` is a free-form object; only the declared-array check keeps
+    jq from creating an array there.  The words name the field relative to the node, and the patch they give works."""
     before = _snapshot(host)
     status, out = _run(host, "insert", "--id", "job-contract-tests", ".security.token_permissions", '"x"')
-    assert status == 1 and out.startswith("E767")
-    assert "'job-contract-tests' has no security.token_permissions and its schema does not declare .security.token_permissions as an array" in out
+    assert status == 1 and out.startswith("E767"), out
+    assert "'job-contract-tests' has no .security.token_permissions" in out and "does not declare .security.token_permissions as an array" in out, out
+    assert ".jobs[" not in out and "jq" not in out and "Cannot insert" not in out, out
     assert _snapshot(host) == before
+    command = out.split("`")[-2]
+    assert command == "specdev json patch --id job-contract-tests .security.token_permissions <value>", out
+    patched, said = _run(host, *command.split()[2:-1], '{"contents": "read"}')
+    assert patched == 0, said
+    job = _item(host, "12_ci_gates.json", "jobs", "job_id", "job-contract-tests")
+    assert job["security"]["token_permissions"] == {"contents": "read"}, job
 
 
 @pytest.mark.parametrize(

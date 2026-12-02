@@ -23,7 +23,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from specdev_tools.core.host_schemas import schema_place_of
+from specdev_tools.core.host_schemas import SchemaPlace, pointer_token, schema_place_of
 from specdev_tools.core.registry import SchemaRegistry, get_shared_registry
 
 GRAPH_URI = "vc:core:graph"
@@ -37,7 +37,6 @@ _ID_ATOM_REFS = frozenset({
 _EXTERNAL_KINDS = frozenset({"seed"})
 # Keys whose values are data, not subschemas.
 _DATA_KEYS = frozenset({"x-node", "x-link", "enum", "const", "default", "examples", "required"})
-_MAX_HOPS = 32
 
 Site = tuple[str, str]  # (schema URI, JSON pointer)
 
@@ -91,19 +90,20 @@ class AnnotationDecls:
         return not self.graph_present or (not self.nodes and not self.links)
 
 
-def _esc(token: str) -> str:
-    return token.replace("~", "~0").replace("/", "~1")
-
-
 class SchemaRefs:
-    """``$ref`` resolution over a registry's raw schema store (no merging, origin kept)."""
+    """``$ref`` resolution over a registry's raw schema store (no merging, origin kept).
+
+    A ``$ref`` is read by the registry's one reader (``SchemaRegistry.ref_reader``, the validator's reading), so the
+    walk of the kinds of a schema reads it as the check that accepted the schema did.
+    """
 
     def __init__(self, registry: SchemaRegistry):
         self.reg = registry
         self.store = registry.store
+        self.reader = registry.ref_reader()
 
     def file_of(self, uri: str) -> str:
-        """Repo-relative file of schema *uri*, or *uri* itself when unmapped.
+        """Repo-relative file of the schema document *uri*, or *uri* itself when unmapped.
 
         The extension schema of a host is named by its place in the spec folder
         (``extensions/ext_01_database.schema.json``), not by the absolute path the registry holds for it.
@@ -111,83 +111,68 @@ class SchemaRefs:
         rel = self.reg.map.get(uri)
         return (schema_place_of(uri) or rel) if rel else uri
 
-    def resolve(self, ref: str, uri: str = "") -> tuple[Any, str, str] | None:
-        """Resolve *ref* seen in schema *uri*: ``(target, target_uri, target_pointer)`` or ``None``.
+    def target(self, ref: str, uri: str = "", holder: Any = None) -> tuple[Any, SchemaPlace] | None:
+        """What *ref* names and where it lies (``RefReader.target``), or ``None`` when it names no schema of the store.
 
-        Handles ``vc:...#anchor`` (a ``$anchor``), ``#/json/pointer`` and whole-schema URIs; a ref
-        without a URI part resolves against *uri*.
+        *ref* is read against the base in force at *holder*, the schema object of the store that holds it, and
+        against the base URI *uri* when the walk has no such object.
         """
-        base, _, frag = ref.partition("#")
-        target_uri = base or uri
-        doc = self.store.get(target_uri)
-        if not isinstance(doc, dict):
-            return None
-        if frag == "":
-            return doc, target_uri, ""
-        if frag.startswith("/"):
-            cur: Any = doc
-            for tok in frag[1:].split("/"):
-                tok = tok.replace("~1", "/").replace("~0", "~")
-                if isinstance(cur, dict) and tok in cur:
-                    cur = cur[tok]
-                elif isinstance(cur, list) and tok.isdigit() and int(tok) < len(cur):
-                    cur = cur[int(tok)]
-                else:
-                    return None
-            return cur, target_uri, frag
-        found = self._find_anchor(doc, frag, "")
-        if found is None:
-            return None
-        return found[0], target_uri, found[1]
+        return self.reader.target(ref, uri, holder)
 
-    def _find_anchor(self, node: Any, anchor: str, ptr: str) -> tuple[dict, str] | None:
-        if isinstance(node, dict):
-            if node.get("$anchor") == anchor:
-                return node, ptr
-            for k, v in node.items():
-                hit = self._find_anchor(v, anchor, f"{ptr}/{_esc(k)}")
-                if hit:
-                    return hit
-        elif isinstance(node, list):
-            for i, v in enumerate(node):
-                hit = self._find_anchor(v, anchor, f"{ptr}/{i}")
-                if hit:
-                    return hit
-        return None
+    def resolve(self, ref: str, uri: str = "", holder: Any = None) -> tuple[Any, str, str] | None:
+        """``(target, the base URI in force at the target, its JSON pointer in its document)`` of *ref*, or ``None`` (``target``).
+
+        The base URI is the one to read the target's own ``$ref`` against: the URI of its document, or of the nearest
+        ``$id`` above it inside the document.
+        """
+        hit = self.target(ref, uri, holder)
+        return None if hit is None else (hit[0], hit[1].base, hit[1].pointer)
+
+
+_IN_PLACE_KEYS = frozenset({"allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas"})
+"""The keywords that apply a schema to the value itself: an item reached through them (or through ``$ref``) is still the item."""
 
 
 class AnnotationWalker:
-    """Provenance-tracking walk over every schema of the store, recording annotations."""
+    """Provenance-tracking walk over every schema of the store, recording annotations.
+
+    A link sits on a node item when its ``x-link`` is on a property of the item of an ``x-node`` (the item reached
+    through ``$ref`` and the keywords that apply in place too): only those are read as links of the node, so only those
+    get the kind as a holder (ANNOT-05).  A property of an object or array further down the item holds none.
+    """
 
     def __init__(self, refs: SchemaRefs):
         self.refs = refs
         self.nodes: dict[Site, NodeDecl] = {}
         self.links: dict[tuple[Site, str | None], LinkDecl] = {}
-        self._visited: set[tuple[str, str, str | None]] = set()
+        self._visited: set[tuple[str, str, str | None, str | None]] = set()
 
     def walk_all(self) -> None:
         for uri, doc in self.refs.store.items():
             if isinstance(doc, dict):
-                self.walk(doc, uri, "", None, None)
+                self.walk(doc, uri, "", None, None, None)
 
-    def walk(self, node: Any, uri: str, ptr: str, holder: str | None, fname: str | None) -> None:
+    def walk(self, node: Any, uri: str, ptr: str, item_of: str | None, holder: str | None, fname: str | None) -> None:
+        """Walk the schema *node* at the JSON pointer *ptr* of the document *uri*.
+
+        *item_of* is the kind whose item *node* is (in place), *holder* the kind whose item has *node* as its property
+        *fname*; ``None`` elsewhere.
+        """
         if not isinstance(node, dict):
             return
-        key = (uri, ptr, holder)
+        key = (uri, ptr, item_of, holder)
         if key in self._visited:
             return
         self._visited.add(key)
         file = self.refs.file_of(uri)
-        holder = self._note_node(node, uri, ptr, file, holder)
+        kind = self._note_node(node, uri, ptr, file)
         self._note_link(node, uri, ptr, file, fname, holder)
-        self._descend(node, uri, ptr, holder)
+        self._descend(node, uri, ptr, item_of, holder, kind)
 
-    def _note_node(
-        self, node: dict, uri: str, ptr: str, file: str, holder: str | None
-    ) -> str | None:
-        """Record *node*'s ``x-node``; return the holder kind in force below it."""
+    def _note_node(self, node: dict, uri: str, ptr: str, file: str) -> str | None:
+        """Record *node*'s ``x-node``; return the kind whose item its ``items`` (``additionalProperties`` when map keyed) holds, or ``None``."""
         if "x-node" not in node:
-            return holder
+            return None
         site = (uri, ptr)
         val = node["x-node"]
         if site not in self.nodes:
@@ -195,7 +180,7 @@ class AnnotationWalker:
             self.nodes[site] = NodeDecl(kind, val, site, ptr or "/", file, node, uri)
         if isinstance(val, dict) and isinstance(val.get("kind"), str):
             return val["kind"]
-        return holder
+        return None
 
     def _note_link(
         self, node: dict, uri: str, ptr: str, file: str, fname: str | None, holder: str | None
@@ -212,25 +197,35 @@ class AnnotationWalker:
         if holder is not None:
             decl.holders.add(holder)
 
-    def _descend(self, node: dict, uri: str, ptr: str, holder: str | None) -> None:
+    def _descend(self, node: dict, uri: str, ptr: str, item_of: str | None, holder: str | None, kind: str | None) -> None:
+        """Walk every schema under *node*: what is in place of it keeps its standing, the item of its ``x-node`` (*kind*) is that kind's item."""
+        item_key = "additionalProperties" if kind is not None and node["x-node"].get("map_keyed") else "items"
         for k, v in node.items():
-            if k not in _DATA_KEYS:
-                self._descend_key(k, v, uri, f"{ptr}/{_esc(k)}", holder)
+            if k in _DATA_KEYS:
+                continue
+            child = f"{ptr}/{pointer_token(k)}"
+            if k == "$ref" and isinstance(v, str):
+                hit = self.refs.target(v, uri, node)
+                if hit is not None:
+                    self.walk(hit[0], hit[1].document, hit[1].pointer, item_of, holder, None)
+            elif k == "properties" and isinstance(v, dict):
+                for name, sub in v.items():
+                    self.walk(sub, uri, f"{child}/{pointer_token(name)}", None, item_of, name)
+            elif k == "dependentSchemas" and isinstance(v, dict):
+                for name, sub in v.items():
+                    self.walk(sub, uri, f"{child}/{pointer_token(name)}", item_of, holder, None)
+            elif k in _IN_PLACE_KEYS:
+                self._walk_value(v, uri, child, item_of, holder)
+            else:
+                self._walk_value(v, uri, child, kind if k == item_key else None, None)
 
-    def _descend_key(self, k: str, v: Any, uri: str, child: str, holder: str | None) -> None:
-        """Walk the value *v* of keyword *k* of a schema object whose child pointer is *child*."""
-        if k == "$ref" and isinstance(v, str):
-            hit = self.refs.resolve(v, uri)
-            if hit is not None:
-                self.walk(hit[0], hit[1], hit[2], holder, None)
-        elif k == "properties" and isinstance(v, dict):
-            for name, sub in v.items():
-                self.walk(sub, uri, f"{child}/{_esc(name)}", holder, name)
-        elif isinstance(v, dict):
-            self.walk(v, uri, child, holder, None)
-        elif isinstance(v, list):
-            for i, sub in enumerate(v):
-                self.walk(sub, uri, f"{child}/{i}", holder, None)
+    def _walk_value(self, value: Any, uri: str, child: str, item_of: str | None, holder: str | None) -> None:
+        """Walk the value of a keyword at the pointer *child*: an object as a schema (a map of names is walked through it), each member of a list."""
+        if isinstance(value, dict):
+            self.walk(value, uri, child, item_of, holder, None)
+        elif isinstance(value, list):
+            for i, sub in enumerate(value):
+                self.walk(sub, uri, f"{child}/{i}", item_of, holder, None)
 
 
 def collect_annotations(repo_root: str, spec_root: str | None = None) -> AnnotationDecls:
@@ -270,77 +265,81 @@ class SchemaReader:
         self.refs = refs
 
     def follow(self, node: Any, uri: str) -> tuple[Any, str]:
-        for _ in range(_MAX_HOPS):
-            if isinstance(node, dict) and isinstance(node.get("$ref"), str):
-                hit = self.refs.resolve(node["$ref"], uri)
-                if hit is None:
-                    return node, uri
-                node, uri = hit[0], hit[1]
-            else:
+        """The end of the ``$ref`` chain of *node* (read against the base URI *uri*) and the base URI in force there.
+
+        A chain that comes back to a schema it passed ends there (a loop is the acceptance check's to refuse).
+        """
+        seen: set[int] = set()
+        while isinstance(node, dict) and isinstance(node.get("$ref"), str) and id(node) not in seen:
+            seen.add(id(node))
+            hit = self.refs.resolve(node["$ref"], uri, node)
+            if hit is None:
                 break
+            node, uri = hit[0], hit[1]
         return node, uri
 
     def get(self, node: Any, uri: str, key: str) -> tuple[Any, str]:
         """Value of *key* on node, else on its ``$ref`` chain; (None, uri) if absent."""
-        for _ in range(_MAX_HOPS):
-            if not isinstance(node, dict):
-                break
+        seen: set[int] = set()
+        while isinstance(node, dict) and id(node) not in seen:
             if key in node:
                 return node[key], uri
-            if isinstance(node.get("$ref"), str):
-                hit = self.refs.resolve(node["$ref"], uri)
-                if hit is None:
-                    break
-                node, uri = hit[0], hit[1]
-            else:
+            seen.add(id(node))
+            hit = self.refs.resolve(node["$ref"], uri, node) if isinstance(node.get("$ref"), str) else None
+            if hit is None:
                 break
+            node, uri = hit[0], hit[1]
         return None, uri
 
-    def properties(self, node: Any, uri: str, _depth: int = 0) -> dict[str, Any]:
+    def all_of(self, node: Any, uri: str) -> list[tuple[dict[str, Any], str]]:
+        """*node* and every schema its ``allOf`` reaches, through ``$ref`` too, each once and with the base URI in force there.
+
+        The schemas whose keywords all apply to an instance of *node*, at any depth (JSON Schema sets none), in the
+        order of a depth-first reading.
+        """
+        found: list[tuple[dict[str, Any], str]] = []
+        seen: set[int] = set()
+        pending: list[tuple[Any, str]] = [(node, uri)]
+        while pending:
+            current, base = self.follow(*pending.pop())
+            if not isinstance(current, dict) or id(current) in seen:
+                continue
+            seen.add(id(current))
+            found.append((current, base))
+            pending.extend((branch, base) for branch in reversed(current.get("allOf") or []))
+        return found
+
+    def properties(self, node: Any, uri: str) -> dict[str, Any]:
         """Union of ``properties`` through ``$ref`` and ``allOf``."""
         out: dict[str, Any] = {}
-        if _depth > _MAX_HOPS:
-            return out
-        node, uri = self.follow(node, uri)
-        if not isinstance(node, dict):
-            return out
-        props = node.get("properties")
-        if isinstance(props, dict):
-            for name, sub in props.items():
-                out[name] = (sub, uri)
-        for branch in node.get("allOf") or []:
-            out.update(self.properties(branch, uri, _depth + 1))
+        for schema, base in self.all_of(node, uri):
+            props = schema.get("properties")
+            if isinstance(props, dict):
+                out.update((name, (sub, base)) for name, sub in props.items())
         return out
 
-    def all_of_refs(self, node: Any, uri: str, _depth: int = 0) -> set[str]:
-        refs: set[str] = set()
-        if _depth > _MAX_HOPS:
-            return refs
-        node, uri = self.follow(node, uri)
-        if not isinstance(node, dict):
-            return refs
-        for branch in node.get("allOf") or []:
-            if isinstance(branch, dict) and isinstance(branch.get("$ref"), str):
-                refs.add(branch["$ref"])
-            refs |= self.all_of_refs(branch, uri, _depth + 1)
-        return refs
+    def all_of_refs(self, node: Any, uri: str) -> set[str]:
+        """The ``$ref`` of every ``allOf`` branch of *node* and of the schemas its ``allOf`` reaches."""
+        return {
+            branch["$ref"]
+            for schema, _ in self.all_of(node, uri)
+            for branch in schema.get("allOf") or []
+            if isinstance(branch, dict) and isinstance(branch.get("$ref"), str)
+        }
 
-    def is_string(self, node: Any, uri: str, _depth: int = 0) -> bool:
-        if _depth > _MAX_HOPS:
-            return False
-        t, turi = self.get(node, uri, "type")
-        if t == "string":
+    def is_string(self, node: Any, uri: str, _seen: frozenset[int] = frozenset()) -> bool:
+        """Whether *node* only admits strings: ``type: string`` on it or its ``$ref`` chain, all of an ``anyOf``/``oneOf``, or one ``allOf`` branch."""
+        if self.get(node, uri, "type")[0] == "string":
             return True
         cur, curi = self.follow(node, uri)
-        if not isinstance(cur, dict):
+        if not isinstance(cur, dict) or id(cur) in _seen:
             return False
+        seen = _seen | {id(cur)}
         for kw in ("anyOf", "oneOf"):
             branches = cur.get(kw)
-            if isinstance(branches, list) and branches and all(
-                self.is_string(b, curi, _depth + 1) for b in branches
-            ):
+            if isinstance(branches, list) and branches and all(self.is_string(b, curi, seen) for b in branches):
                 return True
-        return any(self.is_string(b, curi, _depth + 1) for b in cur.get("allOf") or [])
+        return any(self.is_string(b, curi, seen) for b in cur.get("allOf") or [])
 
 
 def _where(file: str, path: str) -> str:
@@ -468,7 +467,10 @@ def _lint_links(
                 f"{GRAPH_URI}#nodeId"
             )
         if not lk.holders:
-            issues.append(f"ANNOT-05 {loc}: x-link field {name!r} does not sit on a node item")
+            issues.append(
+                f"ANNOT-05 {loc}: x-link field {name!r} does not sit on a node item: an x-link is a property of the item "
+                "an x-node declares, and no link is read from a property of an object or array further down the item"
+            )
         if isinstance(kinds, list):
             for k in kinds:
                 if k not in declared:

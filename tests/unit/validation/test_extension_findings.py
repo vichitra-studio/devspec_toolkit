@@ -29,6 +29,7 @@ from specdev_tools.validation.spec_quality_lint import lint_spec_quality
 from specdev_tools.validation.validate import validate_dir, validate_file
 from specdev_tools.validation.validators.step_13 import folder_without_manifest_errors, validate_step_13
 
+from ..graph._extension import TABLES_POINTER, all_tables, tables
 from ..trace._lock_support import EXAMPLE_HOST, lock_for
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -44,12 +45,12 @@ CANON = str(EXAMPLE_HOST / "spec" / "canon")
 """The project canon of the worked example: the example data file carries one of its terms."""
 TERM = "cn:project:term:reset-token"
 STEP_13 = "step:13"
-EXTENSION_NODES = ("ds-identity", "tbl-reset-token", "tbl-member-credential")
+EXTENSION_NODES = ("ds-identity", "tbl-reset-token", "tbl-member-credential", "ret-member-credential-purge")
 """The nodes of the example's data file (DEVSPEC-245, piece B)."""
 LABEL = {"id": "cn:core:governance_label:mandatory", "kind": "governance_label", "version": "^1.0.0"}
 
 
-def _entry(extension_id: str = "ext-01-database", sections: tuple[str, ...] = ("datastores", "tables", "validation_rules")) -> dict[str, Any]:
+def _entry(extension_id: str = "ext-01-database", sections: tuple[str, ...] = ("datastores", "retention_rules", "validation_rules")) -> dict[str, Any]:
     return {
         "extension_id": extension_id,
         "justification": "The reset token and the credential are rows of tables no toolkit step describes.",
@@ -174,8 +175,8 @@ def test_only_a_json_file_of_the_folder_must_be_declared_and_the_text_gives_the_
 
 REFUSED = {
     "not a JSON Schema": (
-        lambda document: document["properties"]["tables"].update(type="arrray"),
-        ["is not a valid JSON Schema", "'arrray'", "/properties/tables/type"],
+        lambda document: tables(document).update(type="arrray"),
+        ["is not a valid JSON Schema", "'arrray'", f"{TABLES_POINTER}/type"],
     ),
     "a wrong $id": (
         lambda document: document.update({"$id": "vc:ext-01-db"}),
@@ -202,7 +203,7 @@ def test_a_schema_file_that_is_not_json_is_e520(spec: Path) -> None:
 
 
 def test_a_required_section_the_schema_does_not_declare_is_e320(spec: Path) -> None:
-    entry = _entry(sections=("datastores", "tables", "validation_rules", "migrations"))
+    entry = _entry(sections=("datastores", "retention_rules", "validation_rules", "migrations"))
     _one(
         validate_step_13(_manifest(entry), str(ROOT), str(spec)),
         "E320", "Extension 'ext-01-database' required_schema_sections[3] 'migrations'", f"is not a property of its schema {SCHEMA_PLACE}",
@@ -211,9 +212,9 @@ def test_a_required_section_the_schema_does_not_declare_is_e320(spec: Path) -> N
 
 def test_a_property_the_schema_takes_from_a_core_schema_counts_as_declared_and_an_unknown_name_does_not(spec: Path) -> None:
     """``canonical_refs_used`` is a property of ``vc:core:step-base``, which the schema's ``allOf`` names; ``no_such_section`` is nobody's."""
-    assert validate_step_13(_manifest(_entry(sections=("tables", "canonical_refs_used"))), str(ROOT), str(spec)) == []
+    assert validate_step_13(_manifest(_entry(sections=("datastores", "canonical_refs_used"))), str(ROOT), str(spec)) == []
     _one(
-        validate_step_13(_manifest(_entry(sections=("tables", "canonical_refs_used", "no_such_section"))), str(ROOT), str(spec)),
+        validate_step_13(_manifest(_entry(sections=("datastores", "canonical_refs_used", "no_such_section"))), str(ROOT), str(spec)),
         "E320", "'no_such_section'", "is not a property of its schema",
     )
 
@@ -316,8 +317,8 @@ def test_the_data_file_validates_against_the_schema_beside_it(spec: Path) -> Non
 
 
 def test_a_data_file_that_breaks_its_schema_is_e520_at_the_value(spec: Path) -> None:
-    _edit(spec / "extensions" / DATA_NAME, lambda document: document["tables"][0].update(columns="x"))
-    _one(_validate_data_file(spec, schema_spec_root=str(spec)), "E520", "tables/0/columns", "'x' is not of type 'array'")
+    _edit(spec / "extensions" / DATA_NAME, lambda document: all_tables(document)[0].update(columns="x"))
+    _one(_validate_data_file(spec, schema_spec_root=str(spec)), "E520", "datastores/0/tables/0/columns", "'x' is not of type 'array'")
 
 
 TOOLKIT_SCHEMAS = {
@@ -493,10 +494,10 @@ def test_a_folder_with_the_extension_has_the_findings_of_the_folder_without_it(t
     assert _folder_findings(_host_spec(tmp_path)) == _folder_findings(plain)
 
 
-def test_a_folder_whose_extension_lost_its_schema_has_two_more_findings_and_the_lock_entries_of_its_nodes(tmp_path: Path) -> None:
-    """One of the manifest (the entry has no schema) and one of the data file (schema validation).
+def test_a_folder_whose_extension_lost_its_schema_has_one_more_finding_and_the_lock_entries_of_its_nodes(tmp_path: Path) -> None:
+    """One finding for the one cause: the manifest's (the entry has no schema), which speaks for the data file too, so
+    no schema validation of the data file adds a second (the lead's ruling on B_RFIX_B: one missing schema, one E520).
 
-    DEVSPEC-245 fix round 2 (C2, C3): no line is printed twice, so canonical integrity does not say the data file's finding again.
     Piece B: with no schema the items of the data file are no nodes, so each accepted link of theirs is a lock entry with no link (E762).
     """
     host = _host_spec(tmp_path)
@@ -505,15 +506,13 @@ def test_a_folder_whose_extension_lost_its_schema_has_two_more_findings_and_the_
     assert {entry.source for entry in held} == set(EXTENSION_NODES)
     (host / "extensions" / SCHEMA_NAME).unlink()
     added = [make for make in _folder_findings(host) if make not in before]
-    assert [code for code, _text in added] == ["E520", "E520", *["E762"] * len(held)]
+    assert [code for code, _text in added] == ["E520", *["E762"] * len(held)]
     for entry in held:
         assert [text for code, text in added if code == "E762" and f"{entry.source}, field {entry.field}, target '{entry.target}'" in text] != []
-    texts = [text for code, text in added if code == "E520"]
-    (no_schema,) = [text for text in texts if "Extension 'ext-01-database' has no schema" in text]
-    not_found = [text for text in texts if f"schema_not_found uri={URI}" in text]
-    assert len(not_found) == 1 and no_schema not in not_found
-    assert all(f"{SCHEMA_PLACE} in the spec folder" in text for text in not_found)
-    assert [text for text in texts if "../" in text] == []  # no path climbs out of the spec folder
+    (no_schema,) = [text for code, text in added if code == "E520"]
+    assert "Extension 'ext-01-database' has no schema" in no_schema and f"expected {SCHEMA_PLACE}" in no_schema
+    assert "schema_not_found" not in " ".join(text for _code, text in added)
+    assert [text for _code, text in added if "../" in text] == []  # no path climbs out of the spec folder
 
 
 def test_a_folder_with_extension_files_and_no_manifest_is_one_e520_for_each_file(tmp_path: Path) -> None:
@@ -998,7 +997,7 @@ def test_the_folder_commands_on_a_spec_folder_called_extensions_work_on_that_fol
     assert _about(validate_dir(str(ROOT), str(spec_dir), project_canon_dir=canon), DATA_NAME) == []
     assert _about(validate_canonical_integrity(str(ROOT), str(spec_dir), project_canon_dir=canon), DATA_NAME) == []
     assert canonical_autofix(str(ROOT), str(spec_dir), project_canon_dir=canon).get(str(data_file), []) == []
-    _edit(data_file, lambda document: document["tables"][0].update(columns="x"))
+    _edit(data_file, lambda document: all_tables(document)[0].update(columns="x"))
     broken = _about(validate_dir(str(ROOT), str(spec_dir), project_canon_dir=canon), DATA_NAME)
     assert [error for error in broken if "'x' is not of type 'array'" in error.message and error.code == "E520"] != [], broken
     assert not any("move this file" in error.message or "schema_not_found" in error.message for error in broken), broken

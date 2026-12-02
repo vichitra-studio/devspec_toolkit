@@ -9,7 +9,7 @@
       ],
       "value": {
         "status": "extensions-required",
-        "rationale": "The identity service keeps reset tokens and member credentials in a relational store. Its datastores, tables and validation rules are three dedicated sections that the core steps 05 to 07 cannot express."
+        "rationale": "The identity service keeps reset tokens and member credentials in a relational store. Its datastores with their tables, the retention of their rows and their validation rules are three dedicated sections that the core steps 05 to 07 cannot express."
       }
     },
     {
@@ -29,14 +29,14 @@
         ],
         "required_schema_sections": [
           "datastores",
-          "tables",
+          "retention_rules",
           "validation_rules"
         ],
-        "schema_design_guidelines": "Reuse vc:core:atoms#kebabId for datastore and table ids (ds-{name}, tbl-{name}). Every table names its datastore and the requirement it exists for. Include validation_rules that a test can verify; avoid engine-specific options.",
+        "schema_design_guidelines": "Reuse vc:core:atoms#kebabId for datastore and table ids (ds-{name}, tbl-{name}). Each table sits inside the datastore that holds it and names the requirement it exists for. State how long rows are kept as retention rules (ret-{name}), each naming the table it constrains. Include validation_rules that a test can verify; avoid engine-specific options.",
         "governance_label_ref": {
           "id": "cn:core:governance_label:mandatory",
           "kind": "governance_label",
-          "version": "^1.0.0"
+          "version": "1.0.0"
         }
       }
     },
@@ -50,7 +50,7 @@
         {
           "id": "cn:core:governance_label:mandatory",
           "kind": "governance_label",
-          "version": "^1.0.0"
+          "version": "1.0.0"
         }
       ]
     }

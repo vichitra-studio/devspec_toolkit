@@ -407,16 +407,16 @@ class Subject:
     entry: str
     context: tuple[str, str, str]
     """The context kind: ``(property of the schema, kind, id property)``."""
-    obligation: tuple[str, str, str]
-    """The obligation kind at the top of the schema, as ``context``."""
+    obligation: tuple[tuple[str, ...], str, str]
+    """An obligation kind: ``(property path to its array in the schema, kind, id property)``."""
     nested: tuple[tuple[str, ...], str]
     """A kind to nest in itself: the property path to its array in the schema, and the kind."""
     wrong_value: tuple[str, int, str, Any, str]
     """A value the schema refuses: ``(section, position, field, value, the type the schema asks for)``."""
     wrong_id: str
     wrong_data_schema: str
-    renamed: tuple[str, str]
-    """``(entry, property)`` of the kind that is given the name of a toolkit kind."""
+    renamed: tuple[str, tuple[str, ...]]
+    """``(entry, property path)`` of the kind that is given the name of a toolkit kind."""
     unknown_link: tuple[str, tuple[str, ...]]
     """``(entry, property path)`` of a link field that is made to name a kind nobody declares."""
     others: tuple[str, ...] = field(default=())

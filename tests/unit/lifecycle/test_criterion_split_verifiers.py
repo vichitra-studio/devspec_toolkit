@@ -7,7 +7,7 @@ and ``fix-password-reset-reused-token`` (it verifies the invariant), each bound,
 The rule is the one E745 applies at spec time: for each refined node, the listed verifiers that can prove it
 (``validation.graph_checks.refinement.can_prove``) must be proven for it.  A listed verifier that can prove none of the
 refined nodes is not asked; a refined node that no listed verifier can prove keeps the criterion unproven, with the
-words of before; a criterion that refines nothing asks each verifier for any node, as before.  The step gate (E745), the
+words of before when a listed verifier falls short and with the words of E745 when they all stand; a criterion that refines nothing asks each verifier for any node, as before.  The step gate (E745), the
 close gate (E811), ``status --milestone`` and the release gate (E348) read the one predicate.
 """
 from __future__ import annotations
@@ -58,12 +58,23 @@ def _close(host: Path) -> dict[str, str]:
     return {error["node"]: error["message"] for error in json.loads(out)["errors"] if error["code"] == "E811"}
 
 
-def _e745(host: Path) -> list[str]:
-    """The refined node of each E745 finding of ``spec-check`` about ``EXPIRED``."""
+def _e745_words(host: Path) -> list[str]:
+    """The text of each E745 finding of ``spec-check`` about ``EXPIRED``."""
     _code, out, err = cli_run(host, "spec-check", str(host / "spec"), "--json")
     assert out, err
-    messages = [error["message"] for error in json.loads(out)["errors"] if error["code"] == "E745" and error.get("node_id") == EXPIRED]
-    return [REFINED.match(message).group(1) for message in messages]
+    return [error["message"] for error in json.loads(out)["errors"] if error["code"] == "E745" and error.get("node_id") == EXPIRED]
+
+
+def _e745(host: Path) -> list[str]:
+    """The refined node of each E745 finding of ``spec-check`` about ``EXPIRED``."""
+    return [REFINED.match(message).group(1) for message in _e745_words(host)]
+
+
+UNCOVERED = (
+    "task criterion {c} refines {o} but none of its verifiers ({v}) verifies {o}, a node that contains it or a node it contains "
+    "(for a threat or an edge case: one of its mitigations or a verifier of one); add a verifier that does"
+)
+"""The cause when no listed verifier can prove a refined node and every listed one stands (R2 #3): the words of E745 for the pair, not "has no verifier", since a fixture verifies the node."""
 
 
 def _criterion(host: Path, edit) -> None:
@@ -215,7 +226,7 @@ def test_a_refined_node_no_listed_verifier_can_prove_is_not_proven_even_when_a_b
 
     monkeypatch.setattr(refinement, "can_prove", not_the_criterion)
     assert _e745(host) == [CRITERION]
-    assert _close(host)[EXPIRED] == f"task-criterion {EXPIRED}: {CRITERION} has no verifier to prove it: add a fixture or a job that verifies it"
+    assert [_close(host)[EXPIRED]] == _e745_words(host)  # one predicate, one cause: the close gate gives the words of the step gate
 
 
 def test_an_attested_manual_fixture_that_cannot_prove_the_refined_node_does_not_prove_the_criterion(tmp_path: Path) -> None:
@@ -225,4 +236,5 @@ def test_an_attested_manual_fixture_that_cannot_prove_the_refined_node_does_not_
     _criterion(host, lambda criterion: criterion.update(verified_by=[MANUAL_FIXTURE]))
     attest(host, MANUAL_FIXTURE)
     assert _e745(host) == [CRITERION]
-    assert _close(host)[EXPIRED] == f"task-criterion {EXPIRED}: {CRITERION} has no verifier to prove it: add a fixture or a job that verifies it"
+    words = UNCOVERED.format(c=EXPIRED, o=CRITERION, v=MANUAL_FIXTURE)
+    assert _close(host)[EXPIRED] == words and _e745_words(host) == [words]

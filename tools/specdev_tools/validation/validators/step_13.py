@@ -4,10 +4,13 @@ import os
 import re
 from typing import Any, Optional
 
+from referencing.exceptions import CannotDetermineSpecification
+
 from ...core.host_schemas import (
     DATA_SUFFIX,
     SCHEMA_SUFFIX,
     HostSchemas,
+    RefReader,
     data_file_of,
     extension_id_of,
     find_host_schemas,
@@ -148,6 +151,18 @@ def is_left_at_the_old_place(spec_root: str, path: str) -> bool:
     return declared is not None and ext_id in declared and bool(_left_at_the_old_place(spec_root, ext_id))
 
 
+def has_no_schema_file(spec_root: str, path: str) -> bool:
+    """Whether *path* is the data file in ``<spec_root>/extensions`` of an extension the manifest declares while its
+    schema file is missing: the entry's "has no schema" speaks for the file, which no schema can judge yet (one cause,
+    one finding).  ``False`` for a spec whose manifest cannot be read."""
+    folder, name = os.path.split(os.path.abspath(path))
+    ext_id = extension_id_of(name)
+    if ext_id is None or name.endswith(SCHEMA_SUFFIX) or not same_folder(folder, os.path.join(spec_root, EXTENSIONS_DIR_NAME)):
+        return False
+    declared = _declared_ids(spec_root)
+    return declared is not None and ext_id in declared and not os.path.isfile(os.path.join(folder, stem_of(ext_id) + SCHEMA_SUFFIX))
+
+
 def _refused_schema_error(name: str, reason: str) -> SpecError:
     """E520 for a schema file that is not accepted (``refused_schema_text``: the graph refuses the spec folder with the same finding).
 
@@ -281,18 +296,19 @@ def _section_errors(ext: dict[str, Any], found: HostSchemas, registry: SchemaReg
 
 
 def _declared_properties(uri: str, schema: dict[str, Any], registry: SchemaRegistry) -> set[str]:
-    """The property names the schema *uri* declares for its document: its own, and those of its ``allOf``, ``$ref`` and conditional branches."""
+    """The property names the schema *uri* declares for its document: its own, and those of its ``allOf``, ``$ref`` and conditional branches.
+
+    Each ``$ref`` is read by the registry's reader (``SchemaRegistry.ref_reader``) against the base in force where it
+    stands, in this file or in another schema it reaches; one that names nothing is an empty branch here (validating
+    the data file reports it).
+    """
     try:
-        resolver = registry.to_referencing_registry().resolver(base_uri=uri)
-    except Exception:  # the store cannot be crawled: every file of the spec reports that (E521)
-        resolver = None
+        reader: RefReader | None = registry.ref_reader()
+    except CannotDetermineSpecification:  # a schema of the store names no dialect: every file of the spec reports that (E521)
+        reader = None
 
     def resolve(node: dict[str, Any]) -> Any:
-        if resolver is None:
-            return None
-        try:
-            return resolver.lookup(node["$ref"]).contents
-        except Exception:  # an unresolvable $ref is an empty branch here; validating the data file reports it
-            return None
+        hit = reader.target(node["$ref"], uri, node) if reader is not None else None
+        return hit[0] if hit is not None else None
 
     return set(effective_schema(schema, resolve, include_conditionals=True)["properties"])

@@ -127,6 +127,31 @@ def relative_inside(root: str, path: str) -> str | None:
     return Path(relative).as_posix()
 
 
+def toolkit_from_host(host_root: str, repo_root: str) -> str:
+    """The toolkit folder *repo_root* as named from *host_root*: ``./<path>`` inside it, ``.`` for the host root itself,
+    its absolute path outside.  The folder that holds the toolkit is resolved and the toolkit keeps its own name, so a
+    toolkit reached through a link inside the host (as a submodule is checked out) is named by that link."""
+    toolkit = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(repo_root))), os.path.basename(os.path.abspath(repo_root)))
+    host = os.path.realpath(host_root)
+    if toolkit == host or os.path.realpath(toolkit) == host:
+        return "."
+    if toolkit.startswith(host.rstrip(os.sep) + os.sep):
+        return "./" + os.path.relpath(toolkit, host).replace(os.sep, "/")
+    return os.path.realpath(repo_root)
+
+
+def names_from_host(host_root: str, spec_root: str, repo_root: str) -> tuple[str, str]:
+    """The spec folder *spec_root* and the toolkit *repo_root* as a command run from *host_root* names them:
+    ``("spec", "./devspec_toolkit")``.
+
+    The one naming of the two from the host root: each caller resolves the host root its own way (``host_root_of``
+    from ``--git-root``, or the top of the git working tree) and names the folders here.  A spec folder outside the
+    host root is named by its own name.
+    """
+    spec_shown = relative_inside(host_root, spec_root) or os.path.basename(os.path.abspath(spec_root)) or "."
+    return spec_shown, toolkit_from_host(host_root, repo_root)
+
+
 def spec_path_in_repo(spec_root: str, git_root: str) -> str:
     """The path of *spec_root* relative to *git_root*, ``/``-separated.
 

@@ -39,13 +39,14 @@ def test_walker_expands_core_refs_with_cycle_guard() -> None:
         "$id": "vc:core:node",
         "$defs": {
             "node": {
+                "$anchor": "node",
                 "type": "object",
                 "properties": {
                     "name": {"type": "string"},
                     "child": {"$ref": "vc:core:node#node"},
                 },
             },
-            "ident": {"type": "string"},
+            "ident": {"$anchor": "ident", "type": "string"},
         },
     }
     step = {
@@ -99,6 +100,39 @@ def test_walker_include_defs_walks_unreferenced_definitions() -> None:
     assert paths["$defs.thing.n"] == PathInfo("string", None)
 
 
+def test_a_plain_name_fragment_names_an_anchor_not_a_definition() -> None:
+    """``#kind`` names the schema whose ``$anchor`` is ``kind`` (JSON Schema 2020-12 §8.2.2), as the validator reads it;
+    a definition called ``kind`` with no such anchor is no target, so the walk refuses the ``$ref`` as it refuses any
+    ``$ref`` to nothing."""
+    core = {"$id": "vc:core:x", "$defs": {"kind": {"type": "string"}}}
+    step = {"$id": "vc:test:step", "properties": {"via_ref": {"$ref": "vc:core:x#kind"}}}
+
+    with pytest.raises(SchemaPathError):
+        flatten_schema(step, index_by_id([core, step]))
+
+
+def test_a_ref_is_read_as_the_validator_reads_it() -> None:
+    """A percent-encoded pointer, a schema named by a nested ``$id``, and a relative ``$ref`` under that ``$id`` (read
+    against it, not against the file) each reach their definition (R1 #1, #12)."""
+    step = {
+        "$id": "vc:test:step",
+        "properties": {
+            "spaced": {"$ref": "#/$defs/with%20space"},
+            "by_id": {"$ref": "vc:test:inner"},
+            "relative": {"$ref": "#/$defs/wrap"},
+        },
+        "$defs": {
+            "with space": {"type": "integer"},
+            "inner": {"$id": "vc:test:inner", "type": "boolean"},
+            "wrap": {"$id": "vc:test:wrap", "$defs": {"t": {"type": "number"}}, "$ref": "#/$defs/t"},
+        },
+    }
+
+    paths = flatten_schema(step, index_by_id([step]))
+
+    assert (paths["spaced"].type, paths["by_id"].type, paths["relative"].type) == ("integer", "boolean", "number")
+
+
 def test_walker_rejects_unresolvable_ref() -> None:
     schema = {"$id": "vc:test:step", "properties": {"x": {"$ref": "vc:core:missing#nope"}}}
 
@@ -107,7 +141,7 @@ def test_walker_rejects_unresolvable_ref() -> None:
 
 
 def test_walker_records_enum_values() -> None:
-    core = {"$id": "vc:core:x", "$defs": {"kind": {"type": "string", "enum": ["b", "a"]}}}
+    core = {"$id": "vc:core:x", "$defs": {"kind": {"$anchor": "kind", "type": "string", "enum": ["b", "a"]}}}
     step = {
         "$id": "vc:test:step",
         "properties": {

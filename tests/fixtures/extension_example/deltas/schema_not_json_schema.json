@@ -6,6 +6,9 @@
       "file": "spec/extensions/ext_01_database.schema.json",
       "path": [
         "properties",
+        "datastores",
+        "items",
+        "properties",
         "tables",
         "type"
       ],

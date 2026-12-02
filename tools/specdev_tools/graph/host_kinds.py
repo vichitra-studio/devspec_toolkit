@@ -3,7 +3,8 @@
 A schema under ``<spec>/extensions/`` (``core/host_schemas.py``) may carry the toolkit's ``x-node`` and ``x-link``
 annotations.  For a spec folder that has such schemas ``load_kind_registry(repo_root, spec_root)`` gives the toolkit's
 kinds plus one file entry per extension (``extensions/<stem>.json``, step 13).  The entries are the ones
-``specdev registry-generate`` would write for the same schema placed in the toolkit: the same collection of
+``specdev registry-generate`` would write for the same schema placed in the toolkit, but for the built rule of
+``derives_from`` (below): the same collection of
 annotations, the same lint and the same walk (``registry.annotation_scan.HostWalk``), run on the one schema store that
 holds the toolkit's schemas and the host's.  Nothing is written: no kind of a host reaches
 ``tools/entry_key_registry.json``, and a call without a spec folder never sees one.
@@ -14,7 +15,11 @@ What is the host's alone:
   kind name, a record is written by a tool, the plan and the delivery kinds are the toolkit's);
 - a host ``x-node`` sets neither ``step`` nor ``files``: the step is 13 and the file is the data file of the extension;
 - a link that declares ``roles`` (``refines`` of a task criterion) accepts, besides its ``kinds``, the host kinds of
-  those roles.  A kind of the toolkit is never added by role.
+  those roles.  A kind of the toolkit is never added by role;
+- a host ``derives_from`` carries built whatever its ``x-link`` says (design 4.4: the verb carries it), where the
+  generator copies the flag;
+- a host ``verified_by`` names verifier kinds only (design 4.3: a fixture or a CI job), and a host ``relies_on`` or
+  ``part_of`` third parties only (design 4.4; containment of host nodes is nesting, a dependency a plain field).
 
 Two things the toolkit holds its own schemas to by a unit test, which no host schema passes through, are lines here
 too: every entry of a ``contract`` is a property of the item that is neither its id nor a link (else an edit of the
@@ -54,7 +59,7 @@ from specdev_tools.core.step_paths import EXTENSION_STEP, EXTENSIONS_DIR_NAME
 from specdev_tools.graph import kinds as toolkit_kinds
 from specdev_tools.graph.kinds import HostKindsRefused, KindDecl, KindRegistry, KindRegistryError
 from specdev_tools.graph.model import Graph, Node
-from specdev_tools.graph.names import VERIFIED_BY
+from specdev_tools.graph.names import DERIVES_FROM, PART_OF, RELIES_ON, THIRD_PARTY, VERIFIED_BY, VERIFIER_ROLE
 from specdev_tools.registry.annotation_scan import HostWalk, ScanNode, step_of_schema_file
 from specdev_tools.registry.annotations import GRAPH_URI, AnnotationDecls, SchemaReader, SchemaRefs, collect_annotations, lint_annotations
 
@@ -64,8 +69,6 @@ HOST_REFUSED_KEYS = ("step", "files")
 """The ``x-node`` keys a kind of an extension may not set."""
 _OWNER = f"step:{EXTENSION_STEP}"
 _CACHE_LIMIT = 8
-_MAX_DEPTH = 32
-"""How deep ``allOf`` is followed for ``required``: a schema may refer to itself."""
 """Spec folders with extension kinds remembered at once: a step gate holds two (head and baseline), a test session many."""
 
 
@@ -74,7 +77,7 @@ class HostEntries:
     """What the extension schemas of one spec folder declare.
 
     ``files`` maps the data file of each extension that declares a node (``extensions/ext_01_database.json``) to its
-    registry entries, as the generator writes them; ``roles`` maps each kind a host schema declares to its role.  A kind
+    registry entries, as the generator writes them but for ``built`` on ``derives_from`` (``_carry_built``); ``roles`` maps each kind a host schema declares to its role.  A kind
     of the toolkit that a host schema reaches by ``$ref`` (an ambiguity item) is in ``files`` and not in ``roles``.
     """
 
@@ -119,15 +122,70 @@ def _role_issues(decls: AnnotationDecls, uris: Iterable[str]) -> list[str]:
     return issues
 
 
-def _required_of(reader: SchemaReader, node: Any, uri: str, depth: int = 0) -> set[str]:
-    """The names *node* requires, through ``$ref`` and ``allOf`` (as ``SchemaReader.properties`` reads the properties)."""
-    node, uri = reader.follow(node, uri)
-    if not isinstance(node, dict) or depth > _MAX_DEPTH:
-        return set()
-    found = set(str_items(node.get("required")))
-    for branch in node.get("allOf") or []:
-        found |= _required_of(reader, branch, uri, depth + 1)
-    return found
+@dataclass(frozen=True)
+class _TargetRule:
+    """The kinds the links of one verb of a host schema may name, and the words of a line for one that names another."""
+
+    verb: str
+    allowed: tuple[str, ...]
+    one: str  # "verifier"
+    many: str  # "verifiers"
+    tail: str  # what the verb means and the way out
+
+    def issue(self, where: str, kinds: Any, declared: set[str]) -> str | None:
+        """The line for the ``kinds`` of an ``x-link`` of this verb at *where*; ``None`` when each names an allowed kind.
+
+        A kind nobody declares is ANNOT-07's line, not this one.
+        """
+        head = f"{where}: the x-link {self.verb}"
+        if kinds == "*":
+            return f"{head} names any kind ('*'), and not every kind is a {self.one}: {self.tail}"
+        others = [kind for kind in str_items(kinds) if kind in declared and kind not in self.allowed]
+        if len(others) == 1:
+            return f"{head} names the kind '{others[0]}', which is no {self.one}: {self.tail}"
+        if others:
+            return f"{head} names the kinds {' and '.join(f"'{kind}'" for kind in others)}, which are no {self.many}: {self.tail}"
+        return None
+
+
+_KEEP_TO_THE_VERB = (
+    "and a field name never changes meaning; to hold the nodes of an extension in another of its nodes, nest their items "
+    "in its item; to name a node this one depends on, keep a plain field with no x-link"
+)
+
+
+def _target_rules(decls: AnnotationDecls) -> tuple[_TargetRule, ...]:
+    """The verbs whose targets a host link may not widen: ``verified_by`` names a verifier (design 4.3: a fixture or a CI
+    job, the kinds of the role ``verifier``); ``relies_on`` and ``part_of`` name a third party, as in the toolkit (design
+    4.4, the operator's ruling: containment of host nodes is nesting, a dependency between them a plain field)."""
+    verifiers = tuple(dict.fromkeys(node.kind for node in decls.nodes if isinstance(node.value, dict) and node.value.get("role") == VERIFIER_ROLE))
+    return (
+        _TargetRule(VERIFIED_BY, verifiers, "verifier", "verifiers",
+                    f"verified_by names what proves the item, and the kinds that prove are the verifiers {' and '.join(verifiers)}"),
+        _TargetRule(RELIES_ON, (THIRD_PARTY,), "third party", "third parties",
+                    f"relies_on names a third party the behaviour depends on, {_KEEP_TO_THE_VERB}"),
+        _TargetRule(PART_OF, (THIRD_PARTY,), "third party", "third parties", f"part_of bundles third parties, {_KEEP_TO_THE_VERB}"),
+    )
+
+
+def _target_issues(decls: AnnotationDecls, uris: Iterable[str]) -> list[str]:
+    """The lines for a host ``x-link`` whose verb names a kind it may not (``_target_rules``)."""
+    wanted = set(uris)
+    rules = {rule.verb: rule for rule in _target_rules(decls)}
+    declared = {node.kind for node in decls.nodes}
+    issues: list[str] = []
+    for link in decls.links:
+        rule = rules.get(link.field_name or "")
+        if link.uri in wanted and rule is not None and isinstance(link.value, dict):
+            line = rule.issue(f"{link.schema_file} {link.path}", link.value.get("kinds"), declared)
+            if line is not None:
+                issues.append(line)
+    return issues
+
+
+def _required_of(reader: SchemaReader, node: Any, uri: str) -> set[str]:
+    """The names *node* requires, through ``$ref`` and ``allOf`` at any depth (as ``SchemaReader.properties`` reads the properties)."""
+    return {name for schema, _ in reader.all_of(node, uri) for name in str_items(schema.get("required"))}
 
 
 def _item_issues(decls: AnnotationDecls, uris: Iterable[str], reader: SchemaReader) -> list[str]:
@@ -268,7 +326,9 @@ def _entries_of(decls: AnnotationDecls) -> HostEntries:
     if registry is None or not uris:
         return HostEntries()
     refs = SchemaRefs(registry)
-    issues = [*lint_annotations(decls), *_role_issues(decls, uris), *_item_issues(decls, uris, SchemaReader(refs))]
+    issues = [
+        *lint_annotations(decls), *_role_issues(decls, uris), *_target_issues(decls, uris), *_item_issues(decls, uris, SchemaReader(refs)),
+    ]
     if issues:
         raise _refused(issues)
     files: dict[str, list[dict[str, Any]]] = {}
@@ -276,6 +336,7 @@ def _entries_of(decls: AnnotationDecls) -> HostEntries:
         walk = HostWalk(refs, SchemaReader(refs))
         found = walk.run(uri)
         entries = [node.to_entry() for node in found]
+        _carry_built(entries)
         issues.extend(_nesting_issues(decls, walk.nested_in_itself))
         issues.extend(_borrowed_issues(decls, refs.file_of(uri), found))
         if entries:
@@ -285,6 +346,20 @@ def _entries_of(decls: AnnotationDecls) -> HostEntries:
     reached = _entry_kinds(entry for entries in files.values() for entry in entries)
     roles = {node.kind: node.value["role"] for node in decls.nodes if node.uri in uris and node.kind in reached}
     return HostEntries(files, roles)
+
+
+def _carry_built(entries: Iterable[dict[str, Any]]) -> None:
+    """Make each ``derives_from`` of *entries* (nested entries too) carry built, whatever its ``x-link`` says.
+
+    Design 4.4: ``derives_from`` carries built, from derived obligations to a coarse one, and a field name never changes
+    meaning between steps.  The verb decides, so a host's ``"built": false`` on it takes nothing away; the role of the
+    holder decides whether it counts (only an obligation is a derived obligation, ``graph_checks.built``).
+    """
+    for entry in entries:
+        for link in dict_items(entry.get("links")):
+            if link.get("field") == DERIVES_FROM:
+                link["built"] = True
+        _carry_built(dict_items(entry.get("nested")))
 
 
 def _open_by_role(entries: Iterable[dict[str, Any]], roles: Mapping[str, str]) -> None:

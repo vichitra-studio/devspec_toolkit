@@ -398,6 +398,11 @@ def _sync_canonical_refs_used(data: Any, registry: CanonicalRegistry, file_chang
 
 
 def _collect_used_refs(node: Any) -> dict[str, dict[str, str]]:
+    """The kind of each ``cn:`` id under a ``*_ref`` key of *node*, from the first ref met that carries a kind.
+
+    Not ``integrity.used_canonical_refs``: this walk builds ``canonical_refs_used`` entries, which need a kind, so it
+    keeps only the refs that carry one; that walk answers another question, every ``cn:`` id used.
+    """
     refs: dict[str, dict[str, str]] = {}
     if isinstance(node, dict):
         for key, value in node.items():

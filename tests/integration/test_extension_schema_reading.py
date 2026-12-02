@@ -1,0 +1,205 @@
+"""How an extension schema is read: one reading of a ``$ref`` for the check that accepts it and every reader after it.
+
+The review of the extensions work (R1) found the readers of a host schema disagreeing: the acceptance check read a
+``$ref`` as the validator does (``referencing``), while the walk of its kinds, the step-13 section check and others
+each read it their own way.  So a schema was accepted and its items silently stopped being nodes (R1 #1), and a section
+declared through a chain of ``$ref`` was reported missing (R1 #7).  Each test below writes the expectation from JSON
+Schema 2020-12 (§8.2.1: a nested ``$id`` sets the base; RFC 6901 §6: a pointer in a fragment is percent-encoded) and
+from the closing bar: a right extension is accepted with no finding, a wrong one is refused with one finding on the file
+at fault that names the cause.
+
+The host is ``tests/fixtures/extension_example`` over the worked example, committed (``_extension_life.example_host``).
+"""
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from typing import Any, Callable
+
+import pytest
+
+from integration._extension_life import edit, example_host, read, specdev
+from unit.graph._extension import DATA_PLACE, MANIFEST, SCHEMA_PLACE, SECOND_DATA_PLACE, SECOND_SCHEMA_PLACE, STEP_13, TABLES_POINTER, datastores, tables
+
+Change = Callable[[dict[str, Any]], Any]
+TABLES = ("tbl-reset-token", "tbl-member-credential")
+STEP_GATE_PARTS = ("blocking", "waiting", "own_warnings", "new_upstream_warnings", "upstream_debt", "gate_owned")
+
+
+@pytest.fixture(scope="module")
+def committed(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return example_host(tmp_path_factory.mktemp("example"))
+
+
+@pytest.fixture
+def host(committed: Path, tmp_path: Path) -> Path:
+    return Path(shutil.copytree(committed, tmp_path / "host", symlinks=True))
+
+
+def _schema(host: Path) -> Path:
+    return host / "spec" / SCHEMA_PLACE
+
+
+def _all_findings(host: Path) -> list[dict[str, Any]]:
+    """Every finding of ``spec-check --json`` on *host*, of every check."""
+    done = specdev(host, "spec-check", str(host / "spec"), "--json")
+    report = done.json()
+    assert report is not None, done.text
+    return [finding for check in report["checks"].values() for finding in check.get("findings", [])]
+
+
+def _step_13_findings(host: Path) -> list[dict[str, Any]]:
+    """Every finding of step 13 in the step gate of step 13 on *host*."""
+    done = specdev(host, "spec-check", str(host / "spec"), "--step", "13", "--detail", "all", "--json")
+    gate = done.json()["step_gate"]
+    every = [finding for part in STEP_GATE_PARTS for finding in gate[part]] + [finding for group in gate["pending"].values() for finding in group]
+    return [finding for finding in every if finding.get("owner") == STEP_13]
+
+
+def _tables_reached_another_way(how: str) -> Change:
+    """The ``tables`` array of the example (it carries the ``x-node`` of kind ``table``, nested in the datastore item) moved into ``$defs`` and reached *how*."""
+    def change(schema: dict[str, Any]) -> None:
+        holder = datastores(schema)["items"]["properties"]  # the tables are nested in the datastore item
+        array = holder["tables"]
+        if how == "a percent-encoded pointer":
+            schema["$defs"] = {"tbl defs": array}
+            holder["tables"] = {"$ref": "#/$defs/tbl%20defs"}
+        elif how == "the URI of a nested $id":
+            schema["$defs"] = {"t": {**array, "$id": "vc:ext-01-database-tables"}}
+            holder["tables"] = {"$ref": "vc:ext-01-database-tables"}
+        elif how == "a relative $ref under a nested $id":
+            schema["$defs"] = {"wrap": {"$id": "vc:ext-01-database-w", "$defs": {"t": array}, "$ref": "#/$defs/t"}}
+            holder["tables"] = {"$ref": "#/$defs/wrap"}
+        else:  # a nested $id the walk meets as a property, with no $ref to it
+            holder["tables"] = {"$id": "vc:ext-01-database-w", "$defs": {"t": array}, "$ref": "#/$defs/t"}
+    return change
+
+
+READINGS = (
+    "a percent-encoded pointer", "the URI of a nested $id", "a relative $ref under a nested $id",
+    "a nested $id met as a property",
+)
+
+
+@pytest.mark.parametrize("how", READINGS)
+def test_the_items_of_an_accepted_schema_stay_nodes_whichever_way_a_ref_reaches_them(host: Path, how: str) -> None:
+    """R1 #1: the schema is accepted, so its tables are nodes; before, they were dropped without a word and the only
+    finding (E700 on 14_roadmap.json) sent the author to the wrong file."""
+    plain = _all_findings(host)
+    edit(_schema(host), _tables_reached_another_way(how))
+    assert _all_findings(host) == plain
+    for table in TABLES:
+        done = specdev(host, "node", table)
+        assert done.code == 0 and table in done.text, done.text
+
+
+def test_a_section_declared_through_a_chain_of_refs_into_another_extension_is_declared(host: Path) -> None:
+    """R1 #7: ``required_schema_sections`` names ``sec``, which the schema declares through ``allOf`` into ``ext-03``,
+    whose definition reaches it through a ``$ref`` of its own file (read against ``ext-03``, not ``ext-02``)."""
+    entry = next(found for found in read(host / "spec" / MANIFEST)["extensions"] if found["extension_id"] == "ext-01-database")
+    second = {**entry, "extension_id": "ext-02-cache", "title": "Cache", "required_schema_sections": ["sec"]}
+    third = {**entry, "extension_id": "ext-03-x", "title": "Shared parts", "required_schema_sections": ["parts"]}
+    edit(host / "spec" / MANIFEST, lambda manifest: manifest["extensions"].extend([second, third]))
+    (host / "spec" / SECOND_SCHEMA_PLACE).write_text(json.dumps({
+        "$id": "vc:ext-02-cache", "type": "object", "allOf": [{"$ref": "vc:ext-03-x#/$defs/base"}],
+    }), encoding="utf-8")
+    (host / "spec" / SECOND_DATA_PLACE).write_text(json.dumps({"$schema": "vc:ext-02-cache", "sec": "one"}), encoding="utf-8")
+    (host / "spec" / "extensions" / "ext_03_x.schema.json").write_text(json.dumps({
+        "$id": "vc:ext-03-x", "type": "object", "properties": {"parts": {"type": "array"}},
+        "$defs": {"base": {"allOf": [{"$ref": "#/$defs/more"}]}, "more": {"properties": {"sec": {"type": "string"}}}},
+    }), encoding="utf-8")
+    (host / "spec" / "extensions" / "ext_03_x.json").write_text(json.dumps({"$schema": "vc:ext-03-x", "parts": []}), encoding="utf-8")
+    found = _step_13_findings(host)
+    assert [finding["message"] for finding in found if finding["code"] == "E320"] == []
+    assert [finding for finding in found if finding.get("file") in (SECOND_DATA_PLACE, "extensions/ext_03_x.json")] == [], found
+
+
+def test_a_nested_id_that_takes_a_toolkit_uri_is_one_finding_on_its_file_and_no_step_file_is_touched(host: Path) -> None:
+    """R1 #2: before, the nested schema took the place of ``vc:core:step-base`` for every step file (40 findings on 19
+    files, none on the file at fault)."""
+    plain = _all_findings(host)
+    edit(_schema(host), lambda schema: schema.update({"$defs": {"base": {"$id": "vc:core:step-base", "type": "object", "required": ["nonexistent_field"]}}}))
+    added = [finding for finding in _all_findings(host) if finding not in plain]
+    assert "nonexistent_field" not in json.dumps(added), added
+    step_13 = _step_13_findings(host)
+    assert [(finding["code"], finding.get("file")) for finding in step_13] == [("E520", SCHEMA_PLACE)], step_13
+    assert 'has at /$defs/base/$id the "$id" of a toolkit schema ("vc:core:step-base")' in step_13[0]["message"], step_13
+
+
+def _declare_second(host: Path, schema: dict[str, Any], data: dict[str, Any]) -> None:
+    """Declare ``ext-02-cache`` in the manifest with the schema *schema* and the data *data*."""
+    entry = next(found for found in read(host / "spec" / MANIFEST)["extensions"] if found["extension_id"] == "ext-01-database")
+    edit(host / "spec" / MANIFEST, lambda manifest: manifest["extensions"].append({**entry, "extension_id": "ext-02-cache", "required_schema_sections": ["t", "u", "v"]}))
+    (host / "spec" / SECOND_SCHEMA_PLACE).write_text(json.dumps({"$id": "vc:ext-02-cache", **schema}), encoding="utf-8")
+    (host / "spec" / SECOND_DATA_PLACE).write_text(json.dumps({"$schema": "vc:ext-02-cache", **data}), encoding="utf-8")
+
+
+def test_a_schema_that_refers_to_a_refused_schema_is_refused_and_its_data_file_gets_no_raw_line(host: Path) -> None:
+    """R1 #6: one finding per file at fault, the cause named; before, the data file of the referring schema also got
+    ``schema_reference_resolution_failed Unresolvable`` in raw words."""
+    edit(_schema(host), lambda schema: schema.update(minItems="x"))
+    _declare_second(host, {"type": "object", "properties": {"t": {"$ref": f"vc:ext-01-database#{TABLES_POINTER}"}}}, {"t": []})
+    found = _step_13_findings(host)
+    assert sorted((finding["code"], finding.get("file")) for finding in found) == [("E520", SCHEMA_PLACE), ("E520", SECOND_SCHEMA_PLACE)], found
+    second = next(finding["message"] for finding in found if finding.get("file") == SECOND_SCHEMA_PLACE)
+    assert f"to the schema {SCHEMA_PLACE}, which is refused" in second and "is not checked" in second, second
+    assert "Unresolvable" not in json.dumps(found) and "schema_reference_resolution_failed" not in json.dumps(found), found
+
+
+LOOPS: dict[str, Change] = {
+    # R1 #3, #4: before, each was accepted and validating the data file ended in RecursionError
+    "through # under a nested $id": lambda schema: (
+        schema.update({"$defs": {"n": {"$id": "vc:ext-01-database-n", "allOf": [{"$ref": "#"}]}}}),
+        tables(schema)["items"]["allOf"].append({"$ref": "#/$defs/n"}),
+    ),
+    "through a $dynamicRef": lambda schema: (
+        schema.update({"$defs": {"a": {"$dynamicAnchor": "a", "allOf": [{"$dynamicRef": "#a"}]}}}),
+        tables(schema)["items"]["allOf"].append({"$ref": "#/$defs/a"}),
+    ),
+}
+
+
+@pytest.mark.parametrize("case", sorted(LOOPS))
+def test_a_loop_the_checks_did_not_see_is_one_finding_on_the_schema_file(host: Path, case: str) -> None:
+    edit(_schema(host), LOOPS[case])
+    found = _step_13_findings(host)
+    assert [(finding["code"], finding.get("file")) for finding in found] == [("E520", SCHEMA_PLACE)], found
+    assert "refers to itself through allOf" in found[0]["message"] and DATA_PLACE in found[0]["message"], found
+    assert "ecursion" not in json.dumps(found), found
+
+
+def test_a_schema_file_too_deep_to_read_is_one_finding_and_no_traceback(host: Path) -> None:
+    """R1 #8: ``find_host_schemas`` never raises; before, ``spec-check`` ended in a traceback and printed no JSON."""
+    _schema(host).write_text('{"a":' * 100000, encoding="utf-8")
+    done = specdev(host, "spec-check", str(host / "spec"), "--step", "13", "--detail", "all", "--json")
+    assert done.json() is not None and "Traceback" not in done.text, done.text[-2000:]
+    found = _step_13_findings(host)
+    assert [(finding["code"], finding.get("file")) for finding in found] == [("E520", SCHEMA_PLACE)], found
+    assert "is nested too deep to be read" in found[0]["message"], found
+
+
+def test_the_findings_of_a_manifest_entry_name_the_manifest_as_the_folder_findings_name_their_files(host: Path) -> None:
+    """R1 #13 (DEVSPEC-345): relative to the spec folder, as ``extensions/<file>: ...``; before, the absolute path of the
+    manifest stood in front of each, in one gate listing beside folder findings that name their file relative."""
+    entry = next(found for found in read(host / "spec" / MANIFEST)["extensions"] if found["extension_id"] == "ext-01-database")
+    edit(host / "spec" / MANIFEST, lambda manifest: manifest["extensions"].append({**entry, "extension_id": "ext-02-cache"}))
+    found = [finding for finding in _step_13_findings(host) if finding.get("node_id") == "ext-02-cache" and finding["code"] == "E520"]
+    assert sorted(finding["message"].split(":", 1)[0] for finding in found) == [MANIFEST, MANIFEST], found
+    assert {finding["message"].split(": ", 1)[1].split(":", 1)[0] for finding in found} == {
+        "Extension 'ext-02-cache' has no schema", "Extension 'ext-02-cache' has no file",
+    }, found
+    listing = specdev(host, "spec-check", str(host / "spec"), "--step", "13", "--detail", "all")
+    assert f"{MANIFEST}: Extension 'ext-02-cache' has no schema" in listing.said and str(host.resolve()) not in listing.text, listing.text
+
+
+def test_a_declared_extension_with_no_schema_file_is_one_finding_on_its_entry(host: Path) -> None:
+    """One cause, one finding (B_RFIX_B, the migration between its moves 2 and 3): the entry's "has no schema" speaks
+    for the data file too; before, the data file also got ``schema_not_found`` in raw words, with its absolute path."""
+    _schema(host).unlink()
+    found = _step_13_findings(host)
+    assert [(finding["code"], finding.get("node_id")) for finding in found if finding["code"].startswith("E")] == [("E520", "ext-01-database")], found
+    assert "has no schema: expected extensions/ext_01_database.schema.json" in found[0]["message"], found
+    assert "schema_not_found" not in json.dumps(found) and str(host) not in json.dumps(found), found
+    alone = specdev(host, "validate", str(host / "spec" / DATA_PLACE))
+    assert "schema_not_found" in alone.text, alone.text  # asked about the file alone, its own checks answer as before

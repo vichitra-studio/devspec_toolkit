@@ -30,6 +30,8 @@ ROADMAP = "14_roadmap.json"
 DECLARE, REFINE = "declare_extension", "refine_table"
 """The two deltas of the whole example: the manifest entry, and the task criterion that refines the table."""
 TABLE, PARKED_TABLE, DATASTORE, ENTRY, CRITERION = "tbl-reset-token", "tbl-member-credential", "ds-identity", "ext-01-database", "tc-reset-token-table"
+RULE = "ret-member-credential-purge"
+"""The retention rule of the example: it ``constrains`` the parked table."""
 FIXTURE = "fix-password-reset-reused-token"
 """The fixture the table and the criterion that refines it both name in ``verified_by``."""
 STEP_13 = "step:13"
@@ -63,13 +65,22 @@ def edit(host: Path, place: str, change: Change) -> None:
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
 
-def tables(schema: dict[str, Any]) -> dict[str, Any]:
-    """The ``tables`` property of the example schema: the array that carries the ``x-node`` of kind ``table``."""
-    return schema["properties"]["tables"]
+TABLES_PATH = ("properties", "datastores", "items", "properties", "tables")
+"""Where the example schema declares its tables: nested in the item of ``datastores``."""
+TABLES_POINTER = "/" + "/".join(TABLES_PATH)
+"""The same place as a JSON pointer, as the findings name it."""
 
 
 def datastores(schema: dict[str, Any]) -> dict[str, Any]:
     return schema["properties"]["datastores"]
+
+
+def tables(schema: dict[str, Any]) -> dict[str, Any]:
+    """The ``tables`` property of a datastore item of the example schema: the array, nested in its datastore, that carries the ``x-node`` of kind ``table``."""
+    found: Any = schema
+    for key in TABLES_PATH:
+        found = found[key]
+    return found
 
 
 def table_fields(schema: dict[str, Any]) -> dict[str, Any]:
@@ -82,8 +93,13 @@ def item(document: dict[str, Any], collection: str, id_field: str, node_id: str)
     return next(found for found in document[collection] if found.get(id_field) == node_id)
 
 
+def all_tables(document: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every table of the example data file, each held in its datastore, in file order."""
+    return [found for store in document["datastores"] for found in store["tables"]]
+
+
 def table(document: dict[str, Any], node_id: str = TABLE) -> dict[str, Any]:
-    return item(document, "tables", "table_id", node_id)
+    return next(found for found in all_tables(document) if found.get("table_id") == node_id)
 
 
 def criterion(roadmap: dict[str, Any], node_id: str = CRITERION) -> dict[str, Any]:

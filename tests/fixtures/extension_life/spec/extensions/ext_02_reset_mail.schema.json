@@ -10,7 +10,7 @@
   "unevaluatedProperties": false,
   "required": [
     "channels",
-    "delivery_rules",
+    "templates",
     "content_checks"
   ],
   "properties": {
@@ -90,123 +90,114 @@
               ],
               "required": true
             }
+          },
+          "delivery_rules": {
+            "type": "array",
+            "x-node": {
+              "kind": "delivery-rule",
+              "role": "obligation-system",
+              "id": "rule_id",
+              "contract": [
+                "statement",
+                "scope",
+                "scope_reason"
+              ]
+            },
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rule_id",
+                "statement",
+                "derives_from",
+                "token_policy"
+              ],
+              "allOf": [
+                {
+                  "$ref": "vc:core:graph#scopeReasonRule"
+                }
+              ],
+              "properties": {
+                "rule_id": {
+                  "$ref": "vc:core:atoms#kebabId"
+                },
+                "statement": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "lifecycle": {
+                  "$ref": "vc:core:graph#lifecycle"
+                },
+                "scope": {
+                  "$ref": "vc:core:graph#scope"
+                },
+                "scope_reason": {
+                  "$ref": "vc:core:graph#scopeReason"
+                },
+                "aliases": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  }
+                },
+                "derives_from": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  },
+                  "x-link": {
+                    "kinds": [
+                      "fr"
+                    ],
+                    "required": true
+                  }
+                },
+                "token_policy": {
+                  "$ref": "vc:core:atoms#kebabId",
+                  "description": "The id of the token policy whose tokens the mail carries. A plain field, not a link: a dependency between kinds of the extensions is data."
+                },
+                "verified_by": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  },
+                  "x-link": {
+                    "kinds": [
+                      "fixture",
+                      "job"
+                    ],
+                    "required": false
+                  }
+                }
+              }
+            }
           }
         }
       }
     },
-    "delivery_rules": {
+    "templates": {
       "type": "array",
-      "x-node": {
-        "kind": "delivery-rule",
-        "role": "obligation-system",
-        "id": "rule_id",
-        "contract": [
-          "statement",
-          "scope",
-          "scope_reason"
-        ]
-      },
+      "minItems": 1,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "rule_id",
-          "statement",
-          "derives_from",
-          "part_of",
-          "relies_on"
-        ],
-        "allOf": [
-          {
-            "$ref": "vc:core:graph#scopeReasonRule"
-          }
+          "name",
+          "subject"
         ],
         "properties": {
-          "rule_id": {
-            "$ref": "vc:core:atoms#kebabId"
-          },
-          "statement": {
+          "name": {
             "type": "string",
             "minLength": 1
           },
-          "lifecycle": {
-            "$ref": "vc:core:graph#lifecycle"
-          },
-          "scope": {
-            "$ref": "vc:core:graph#scope"
-          },
-          "scope_reason": {
-            "$ref": "vc:core:graph#scopeReason"
-          },
-          "aliases": {
-            "type": "array",
-            "uniqueItems": true,
-            "items": {
-              "$ref": "vc:core:atoms#kebabId"
-            }
-          },
-          "derives_from": {
-            "type": "array",
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": {
-              "$ref": "vc:core:atoms#kebabId"
-            },
-            "x-link": {
-              "kinds": [
-                "fr"
-              ],
-              "required": true
-            }
-          },
-          "part_of": {
-            "type": "array",
-            "minItems": 1,
-            "maxItems": 1,
-            "items": {
-              "$ref": "vc:core:atoms#kebabId"
-            },
-            "x-link": {
-              "kinds": [
-                "mail-channel"
-              ],
-              "required": true,
-              "same_step_kinds": [
-                "mail-channel"
-              ]
-            }
-          },
-          "relies_on": {
-            "type": "array",
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": {
-              "$ref": "vc:core:atoms#kebabId"
-            },
-            "x-link": {
-              "kinds": [
-                "token-policy"
-              ],
-              "required": true,
-              "same_step_kinds": [
-                "token-policy"
-              ]
-            }
-          },
-          "verified_by": {
-            "type": "array",
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": {
-              "$ref": "vc:core:atoms#kebabId"
-            },
-            "x-link": {
-              "kinds": [
-                "fixture",
-                "job"
-              ],
-              "required": false
-            }
+          "subject": {
+            "type": "string",
+            "minLength": 1
           }
         }
       }

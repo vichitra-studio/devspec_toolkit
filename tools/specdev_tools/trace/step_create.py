@@ -24,12 +24,12 @@ from specdev_tools.core.json_utils import resolve_effective_toolkit_root
 from specdev_tools.core.plan_files import MILESTONE_KEY, find_plan
 from specdev_tools.core.registry import get_shared_registry
 from specdev_tools.core.schema_validate import SchemaValidationError, jq_path_of, schema_violations, violation_text
-from specdev_tools.core.step_paths import EXTENSION_STEP, PLAN_FILE_KEY, is_extension_file
+from specdev_tools.core.step_paths import EXTENSION_STEP, PLAN_FILE_KEY
 from specdev_tools.graph import host_kinds
 from specdev_tools.graph.kinds import EXTRAS_STEP, FileDecl, load_kind_registry
 from specdev_tools.graph.names import EXTENSION
 from specdev_tools.graph.model import Graph
-from specdev_tools.trace.id_writes import WriteRefusedError, WriteResult, with_ids, write_new_file
+from specdev_tools.trace.id_writes import WriteRefusedError, WriteResult, step_files, with_ids, write_new_file
 from specdev_tools.trace.writing import writing_graph
 from specdev_tools.validation.linter_utils import graph_known_ids
 
@@ -154,11 +154,6 @@ def _refuse_second_plan(spec_root: str, request: StepCreateRequest, draft: dict[
             f"If the draft is for another milestone, set its `{MILESTONE_KEY}` key to that milestone's id and run "
             f"`specdev step create {request.step} {request.batch} --from {request.draft}` again"
         )
-
-
-def step_files(graph: Graph, spec_root: str, step: str) -> tuple[str, ...]:
-    """The files of *step* present in the spec, the data files of the extensions folder left out: the manifest is the file of step 13."""
-    return tuple(name for name in graph.shape.files_by_step.get(step, ()) if not is_extension_file(os.path.join(spec_root, name), spec_root))
 
 
 def _create_extension_file(graph: Graph, spec_root: str, repo_root: str, git_root: str, request: StepCreateRequest, *, write: bool) -> WriteResult:

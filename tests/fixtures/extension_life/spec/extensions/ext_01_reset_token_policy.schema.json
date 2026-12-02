@@ -35,7 +35,7 @@
           "algorithm",
           "rotation_days",
           "derives_from",
-          "relies_on"
+          "signing_secret"
         ],
         "properties": {
           "key_id": {
@@ -77,19 +77,9 @@
               "required": true
             }
           },
-          "relies_on": {
-            "type": "array",
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": {
-              "$ref": "vc:core:atoms#kebabId"
-            },
-            "x-link": {
-              "kinds": [
-                "secret"
-              ],
-              "required": true
-            }
+          "signing_secret": {
+            "$ref": "vc:core:atoms#kebabId",
+            "description": "The id of the secret (step 02a) that holds the key. A plain field, not a link: relies_on names a third party only."
           }
         }
       }
@@ -116,7 +106,7 @@
           "lifetime_minutes",
           "clauses",
           "derives_from",
-          "relies_on",
+          "signing_key",
           "verified_by"
         ],
         "allOf": [
@@ -166,22 +156,9 @@
               "required": true
             }
           },
-          "relies_on": {
-            "type": "array",
-            "minItems": 1,
-            "uniqueItems": true,
-            "items": {
-              "$ref": "vc:core:atoms#kebabId"
-            },
-            "x-link": {
-              "kinds": [
-                "key-material"
-              ],
-              "required": true,
-              "same_step_kinds": [
-                "key-material"
-              ]
-            }
+          "signing_key": {
+            "$ref": "vc:core:atoms#kebabId",
+            "description": "The id of the key material that signs the tokens of the policy. A plain field, not a link: a dependency between two kinds of the extension is data."
           },
           "verified_by": {
             "type": "array",

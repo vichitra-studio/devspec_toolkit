@@ -43,7 +43,7 @@ from ..core.host_schemas import (
 from ..core.loaders import iter_spec_artifacts, load_json_artifact
 from ..core.registry import get_shared_registry
 from ..graph.build import build_file_graph
-from ..graph.gitview import host_root_of
+from ..graph.gitview import host_root_of, relative_inside
 from ..graph.ids import check_unique_ids
 from ..graph.kinds import KindRegistryError
 from .spec_quality_lint import lint_spec_quality, lint_spec_quality_file
@@ -69,7 +69,9 @@ from .validators import (
 
 
 from ..core.step_paths import EXTENSION_STEP, get_step_from_path, is_extension_file, refine_impl_context_substep
-from .validators.step_13 import data_file_errors, folder_errors_of_a_walk, is_left_at_the_old_place, schema_file_errors
+from .validators.step_13 import (
+    data_file_errors, folder_errors_of_a_walk, has_no_schema_file, is_left_at_the_old_place, schema_file_errors,
+)
 from .validators.step_16 import is_legacy_closed_plan
 
 
@@ -127,6 +129,8 @@ def validate_file(
             return spoken_for
     if schema_spec_root is not None and is_left_at_the_old_place(schema_spec_root, path):
         return []  # in a walk of the folder the manifest's entry says the move of this file (DEVSPEC-340), once
+    if schema_spec_root is not None and has_no_schema_file(schema_spec_root, path):
+        return []  # in a walk of the folder the manifest's entry says its schema file is missing, once
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -207,11 +211,13 @@ def validate_file(
             # The manifest's findings about an entry or a file keep their place: the step gate tells them apart by it.
             # A finding about a file of the folder is that file's and names it: it is said in its own words, the same
             # whichever file the check ran on (the manifest, the file itself) and whoever says it (the graph too).
+            # Every other finding of the manifest names it relative to the spec folder, as a finding of a file of the folder does.
             place_kept = step == EXTENSION_STEP
+            named = (relative_inside(host_root, path) if host_root else None) or path if place_kept else path
             for de in deep_errors:
                 enhanced_errors.append(
                     SpecError(
-                        code=de.code, message=de.message if place_kept and de.file is not None else f"{path}: {de.message}", path=de.path,
+                        code=de.code, message=de.message if place_kept and de.file is not None else f"{named}: {de.message}", path=de.path,
                         jq_path=de.jq_path if place_kept else None, node_id=de.node_id if place_kept else None,
                         file=de.file,
                     )

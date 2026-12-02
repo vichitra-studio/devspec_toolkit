@@ -1,7 +1,8 @@
 """One mistake in the files of an extension is one finding, on the file it is in (DEVSPEC-245, fix round 2: C2 and C3).
 
 The host is the worked example as a git repository with two declared extensions: the database extension of
-``tests/fixtures/extension_example`` and a cache extension whose kind links to the kind ``table`` of the first.  Each
+``tests/fixtures/extension_example`` and a cache extension whose items name a table of the first in a plain field (the
+operator's ruling: a dependency between kinds of the extensions is data, not a link).  Each
 case makes one mistake and reads what the step gate of 13 and the graph commands say.
 
 - A schema file that is refused (a wrong ``$id``, a dialect that is not 2020-12, a schema the metaschema refuses) is
@@ -37,8 +38,12 @@ STRAY_DATA = "extensions/ext_09_orphan.json"
 NOT_DECLARED = f"no entry of {MANIFEST} declares it"
 
 
+FILLED_FROM = {"$ref": "vc:core:atoms#kebabId"}
+"""The plain field of a cache that names the table it is filled from."""
+
+
 def _link_to(kind: str) -> dict[str, Any]:
-    """A link field of the cache kind that names nodes of *kind* (a kind of the other extension, or of nobody)."""
+    """A link field of the cache kind that names nodes of *kind* (a kind nobody declares)."""
     return {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": [kind], "required": False, "same_step_kinds": [kind]}}
 
 
@@ -53,16 +58,16 @@ def _edit(host: Path, place: str, change: Any) -> None:
     path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
 
 
-def _two_extensions(destination: Path, *, link_kind: str = "table") -> Path:
-    """The worked example with the database extension and a declared cache extension whose kind links to *link_kind*; all committed."""
+def _two_extensions(destination: Path, *, link_kind: str | None = None) -> Path:
+    """The worked example with the database extension and a declared cache extension; with *link_kind*, the cache kind has a ``depends_on`` that names that kind; all committed."""
     host = step_gate_host(destination, attested=False)
     shutil.copytree(EXTENSION / "spec" / "extensions", host / "spec" / "extensions")
     for delta in (DECLARE, REFINE):
         apply_delta(host, delta, folder=DELTAS)
     rules = {"type": "array", "items": {"type": "string"}}
-    schema = second_schema(relies_on=_link_to(link_kind))
+    schema = second_schema(filled_from=FILLED_FROM, **({"depends_on": _link_to(link_kind)} if link_kind else {}))
     schema["properties"].update(eviction_rules=rules, validation_rules=rules)
-    data = second_data({"cache_id": CACHE, "name": "Reset attempts", "derives_from": ["identity-service"], "relies_on": [TABLE]})
+    data = second_data({"cache_id": CACHE, "name": "Reset attempts", "derives_from": ["identity-service"], "filled_from": TABLE})
     data.update(eviction_rules=["An entry is dropped when its time has passed."], validation_rules=["A test reads the cache after that time and finds no entry."])
     _write(host, SECOND_SCHEMA_PLACE, schema)
     _write(host, SECOND_DATA_PLACE, data)
@@ -77,7 +82,7 @@ def _two_extensions(destination: Path, *, link_kind: str = "table") -> Path:
         })
 
     _edit(host, MANIFEST, declare)
-    if link_kind == "table":  # with a link to a kind nobody declares there is no graph to accept links in
+    if link_kind is None:  # with a link to a kind nobody declares there is no graph to accept links in
         attest(host)
     commit_all(host, "two extensions")
     return host
@@ -129,7 +134,7 @@ MISTAKES: dict[str, tuple[Any, tuple[str, ...]]] = {
     "a wrong $id": (lambda schema: schema.update({"$id": "vc:ext-01-databse"}), ('has the "$id" "vc:ext-01-databse"', f'its file name gives "$id": "{URI}"')),
     "a dialect that is not 2020-12": (lambda schema: schema.update({"$schema": DRAFT_07}), (DRAFT_07, "draft 2020-12")),
     "a schema the metaschema refuses": (
-        lambda schema: schema["properties"]["tables"].update(type="arrray"), ("is not a valid JSON Schema", "'arrray'", "/properties/tables/type"),
+        lambda schema: schema["properties"]["datastores"].update(type="arrray"), ("is not a valid JSON Schema", "'arrray'", "/properties/datastores/type"),
     ),
 }
 

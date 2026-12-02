@@ -29,8 +29,8 @@ from specdev_tools.trace.history import NOTE_NO_EARLIER
 from specdev_tools.trace.lockfile import read_lock
 from specdev_tools.validation.open_items import check_open_items
 from unit.graph._extension import (
-    CRITERION, DATA_PLACE, DATASTORE, DECLARE, DELTAS, ENTRY, EXTENSION, FIXTURE, MANIFEST, PARKED_TABLE, REFINE, ROADMAP, SCHEMA_PLACE, STEP_13, TABLE,
-    criterion, table,
+    CRITERION, DATA_PLACE, DATASTORE, DECLARE, DELTAS, ENTRY, EXTENSION, FIXTURE, MANIFEST, PARKED_TABLE, REFINE, ROADMAP, RULE, SCHEMA_PLACE, STEP_13, TABLE,
+    all_tables, criterion, datastores, graph_of, table,
 )
 from unit.graph._synth import git
 from unit.trace._lock_support import ROOT
@@ -108,11 +108,14 @@ def test_node_show_reads_a_table_of_the_extension(capsys: pytest.CaptureFixture[
     text = json.dumps(node)
     assert node["id"] == TABLE and node["kind"] == "table" and node["step"] == "13"
     assert DATA_PLACE in text and "reset_token" in text  # where it is defined and what it says
-    for linked in (FR, DATASTORE, FIXTURE):  # its links out
+    for linked in (FR, FIXTURE):  # its links out
         assert linked in text, linked
+    assert DATASTORE not in [link["target"] for link in node["outgoing"]]  # the datastore holds it: nesting, not a link
     assert {"verb": "refines", "kind": "task-criterion", "count": 1} in node["incoming"]  # and the criterion that refines it
     code, out, _err = _run(capsys, host, "node", "show", ENTRY, DATASTORE, "--json")
     assert code == 0 and '"extension"' in out and '"datastore"' in out
+    [store] = [found for found in json.loads(out)["nodes"] if found["id"] == DATASTORE]
+    assert store["children"] == [TABLE, PARKED_TABLE]  # and the datastore names the tables it holds
 
 
 def test_the_committed_host_has_no_finding_about_a_node_of_the_extension(capsys: pytest.CaptureFixture[str], host: Path) -> None:
@@ -146,10 +149,17 @@ def test_an_edit_of_the_fr_makes_the_links_of_the_table_and_of_the_entry_suspect
     assert code == 1 and "E764" in err and FIXTURE in err, err  # top down: the fixture the table names is read again first
     graph = build_graph(str(host / "spec"), str(ROOT))
     holders = {finding["node_id"] for finding in _findings(capsys, host) if finding["code"] == "E763"}
-    for node_id in sorted(holders, key=lambda name: graph.shape.order_key(graph.by_id[name])):
-        code, _out, err = _run(capsys, host, "attest", node_id, "--yes")
-        assert code == 0, (node_id, err)
-    assert {TABLE, PARKED_TABLE, ENTRY, FIXTURE} <= holders
+    pending = sorted(holders, key=lambda name: graph.shape.order_key(graph.by_id[name]))
+    while pending:  # the step order does not order two nodes of one step: a holder whose target is still suspect waits a pass
+        waiting = []
+        for node_id in pending:
+            code, _out, err = _run(capsys, host, "attest", node_id, "--yes")
+            if code != 0:
+                assert "E764" in err and any(other in err for other in pending if other != node_id), (node_id, err)
+                waiting.append(node_id)
+        assert len(waiting) < len(pending), waiting
+        pending = waiting
+    assert {TABLE, PARKED_TABLE, ENTRY, FIXTURE, RULE} <= holders
     assert [finding for finding in _findings(capsys, host) if finding["code"] == "E763"] == []
 
 
@@ -206,16 +216,19 @@ def test_delete_by_id_removes_the_node_and_the_lock_entries_of_its_links(capsys:
     assert _entries(host, PARKED_TABLE) != []
     code, out, err = _run(capsys, host, "json", "delete", "--id", PARKED_TABLE)
     assert code == 0, out + err
-    assert [item["table_id"] for item in _read(host, DATA_PLACE)["tables"]] == [TABLE]
+    assert [item["table_id"] for item in all_tables(_read(host, DATA_PLACE))] == [TABLE]
     assert _entries(host, PARKED_TABLE) == []
-    assert [finding for finding in _findings(capsys, host) if PARKED_TABLE in finding["message"]] == []  # no orphan entry (E762) is left
+    about = [finding for finding in _findings(capsys, host) if PARKED_TABLE in finding["message"]]
+    assert [finding["code"] for finding in about if finding["code"] in ("E761", "E762")] == []  # no orphan entry is left
+    # as for any node, the delete is written and the holder that named it now names no node: the rule that constrains it
+    assert _about(_findings(capsys, host), RULE) == [("E700", RULE, f"constrains->{PARKED_TABLE}")]
 
 
 def test_a_delete_by_id_of_a_node_something_refines_names_the_criterion_it_breaks(capsys: pytest.CaptureFixture[str], host: Path) -> None:
     """As for any node: a delete is written and says which holders now name no node (first written as a refusal: see the report)."""
     code, out, err = _run(capsys, host, "json", "delete", "--id", TABLE)
     assert code == 0 and CRITERION in out + err, out + err
-    assert [item["table_id"] for item in _read(host, DATA_PLACE)["tables"]] == [PARKED_TABLE]
+    assert [item["table_id"] for item in all_tables(_read(host, DATA_PLACE))] == [PARKED_TABLE]
     assert _about(_findings(capsys, host), CRITERION) == [("E700", CRITERION, f"refines->{TABLE}")]
 
 
@@ -227,7 +240,7 @@ def test_rename_rewrites_the_extension_file_and_the_criterion_that_refines_the_t
     assert renamed["aliases"] == [TABLE] and renamed["name"] == "reset_token"
     assert criterion(_read(host, ROADMAP))["refines"] == ["tbl-reset-tokens"]
     assert ("refines", "tbl-reset-tokens") in _entries(host, CRITERION) and _entries(host, TABLE) == []
-    assert sorted(_entries(host, "tbl-reset-tokens")) == [("derives_from", FR), ("part_of", DATASTORE), ("verified_by", FIXTURE)]
+    assert sorted(_entries(host, "tbl-reset-tokens")) == [("derives_from", FR), ("verified_by", FIXTURE)]
     assert _about(_findings(capsys, host), TABLE, "tbl-reset-tokens", CRITERION) == before == []
 
 
@@ -312,10 +325,12 @@ def test_step_create_13_writes_the_data_file_of_a_declared_extension_and_accepts
     assert code == 0, said
     assert DATA_PLACE in said
     assert _read(declared, DATA_PLACE) == json.loads(DATA_FILE.read_text(encoding="utf-8"))
-    assert _entries(declared, TABLE) == [("derives_from", FR), ("part_of", DATASTORE), ("verified_by", FIXTURE)]
-    assert _entries(declared, PARKED_TABLE) == [("derives_from", FR), ("part_of", DATASTORE)]
+    assert _entries(declared, TABLE) == [("derives_from", FR), ("verified_by", FIXTURE)]
+    assert _entries(declared, PARKED_TABLE) == [("derives_from", FR)]
+    assert _entries(declared, DATASTORE) == [("derives_from", "identity-service")]  # the tables are nested in it: no link to it
+    assert _entries(declared, RULE) == [("constrains", PARKED_TABLE)]
     # the links are accepted (no E761); the table is an obligation nothing refines yet, which is the one thing said of the new nodes
-    assert _about(_findings(capsys, declared), TABLE, PARKED_TABLE, DATASTORE, ENTRY) == [("E740", TABLE, None)]
+    assert _about(_findings(capsys, declared), TABLE, PARKED_TABLE, DATASTORE, RULE, ENTRY) == [("E740", TABLE, None)]
 
 
 def test_step_create_13_dry_run_reports_and_writes_nothing(capsys: pytest.CaptureFixture[str], tmp_path: Path, declared: Path) -> None:
@@ -351,10 +366,10 @@ def test_step_create_13_for_an_extension_that_has_its_data_file_is_refused(capsy
 @pytest.mark.parametrize("case", ["breaks the schema", "names another schema", "a link to no node", "a link to a wrong kind"])
 def test_step_create_13_refuses_a_draft_that(capsys: pytest.CaptureFixture[str], tmp_path: Path, declared: Path, case: str) -> None:
     changes = {
-        "breaks the schema": (lambda document: document["tables"][0].update(columns="x"), ["columns"]),
+        "breaks the schema": (lambda document: all_tables(document)[0].update(columns="x"), ["columns"]),
         "names another schema": (lambda document: document.update({"$schema": "vc:13-extension-manifest"}), ["vc:ext-01-database"]),
-        "a link to no node": (lambda document: document["tables"][0].update(derives_from=["fr-never-written"]), ["fr-never-written"]),
-        "a link to a wrong kind": (lambda document: document["tables"][0].update(verified_by=["inv-reset-token-single-use"]), ["E701"]),
+        "a link to no node": (lambda document: all_tables(document)[0].update(derives_from=["fr-never-written"]), ["fr-never-written"]),
+        "a link to a wrong kind": (lambda document: all_tables(document)[0].update(verified_by=["inv-reset-token-single-use"]), ["E701"]),
     }
     change, words = changes[case]
     lock_before = _text(declared, LOCK)
@@ -364,11 +379,12 @@ def test_step_create_13_refuses_a_draft_that(capsys: pytest.CaptureFixture[str],
 
 
 def test_step_create_13_mints_the_id_a_draft_leaves_out(capsys: pytest.CaptureFixture[str], tmp_path: Path, declared: Path) -> None:
-    code, said = _create(capsys, declared, "13", ENTRY, "--from", _draft(tmp_path, lambda document: document["tables"][1].pop("table_id")))
+    """The table nothing in the draft links to (the retention rule names the other one) is the one whose id is left out."""
+    code, said = _create(capsys, declared, "13", ENTRY, "--from", _draft(tmp_path, lambda document: all_tables(document)[0].pop("table_id")))
     assert code == 0, said
-    first, second = _read(declared, DATA_PLACE)["tables"]
-    assert first["table_id"] == TABLE and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", second["table_id"]) and second["table_id"] != TABLE
-    assert second["table_id"] in said
+    first, second = all_tables(_read(declared, DATA_PLACE))
+    assert second["table_id"] == PARKED_TABLE and re.fullmatch(r"[a-z0-9]+(-[a-z0-9]+)*", first["table_id"]) and first["table_id"] != PARKED_TABLE
+    assert first["table_id"] in said
 
 
 def test_step_create_13_with_no_extension_id_is_the_manifest_as_before(capsys: pytest.CaptureFixture[str], tmp_path: Path, declared: Path, host: Path) -> None:
@@ -400,12 +416,15 @@ def test_json_insert_step_13_adds_an_entry_to_the_manifest_of_a_spec_with_an_ext
 
 
 def test_json_insert_step_13_puts_a_collection_of_an_extension_file_into_that_file(capsys: pytest.CaptureFixture[str], host: Path) -> None:
-    """DEVSPEC-341 scenario 3: the one data file whose schema declares ``.tables`` takes the item; the manifest is unchanged."""
+    """DEVSPEC-341 scenario 3: the one data file whose schema declares ``.datastores`` takes the item, with the tables nested in it; the manifest is unchanged."""
     manifest_before = _text(host, MANIFEST)
-    new_table = {**table(_read(host, DATA_PLACE), PARKED_TABLE), "table_id": "tbl-audit"}
-    code, out, err = _run(capsys, host, "json", "insert", "--step", "13", ".tables", json.dumps(new_table))
+    document = _read(host, DATA_PLACE)
+    new_table = {**table(document, PARKED_TABLE), "table_id": "tbl-audit"}
+    new_store = {**document["datastores"][0], "datastore_id": "ds-audit", "name": "Audit store", "tables": [new_table]}
+    code, out, err = _run(capsys, host, "json", "insert", "--step", "13", ".datastores", json.dumps(new_store))
     assert code == 0, out + err
-    assert [item["table_id"] for item in _read(host, DATA_PLACE)["tables"]][-1] == "tbl-audit"
+    assert [(store["datastore_id"], [found["table_id"] for found in store["tables"]]) for store in _read(host, DATA_PLACE)["datastores"]][-1] == ("ds-audit", ["tbl-audit"])
+    assert ("derives_from", FR) in _entries(host, "tbl-audit")  # the links of the nested table are locked too
     assert _text(host, MANIFEST) == manifest_before
 
 
@@ -562,15 +581,15 @@ def _ids_of(pack: dict[str, Any]) -> dict[str, list[str]]:
 
 @pytest.mark.parametrize("role", ["16a", "16c"])
 def test_trace_with_the_recipe_of_a_planner_or_a_reviewer_shows_the_table_and_the_datastore(capsys: pytest.CaptureFixture[str], host: Path, tmp_path: Path, role: str) -> None:
+    """The table is refined, so it comes with the datastore that holds it, as a criterion with its FR (the ``parent`` hop); no section more."""
     start = _pack_start(host, role)
     sections = _ids_of(_pack(capsys, host, role, start))
     plain = _ids_of(_pack(capsys, step_gate_host(tmp_path / "plain"), role, start))
-    assert TABLE in sections["obligations"] and TABLE not in plain["obligations"]
-    [added] = [name for name in sections if name not in plain]
-    assert sections[added] == [DATASTORE]
+    assert [found for found in sections["obligations"] if found not in plain["obligations"]] == [DATASTORE, TABLE]
+    assert list(sections) == list(plain)
     code, text, err = _run(capsys, host, "trace", start, "--recipe", role)
     assert code == 0, err
-    assert TABLE in text and DATASTORE in text and added in text
+    assert f"{TABLE} ({DATASTORE})" in text
 
 
 def test_trace_with_the_recipe_of_the_implementer_holds_no_host_node_for_an_item_that_realises_another_criterion(capsys: pytest.CaptureFixture[str], host: Path, tmp_path: Path) -> None:
@@ -580,10 +599,9 @@ def test_trace_with_the_recipe_of_the_implementer_holds_no_host_node_for_an_item
     assert golden["start"] == PLAN_ITEM
     with_extension, without = (_pack(capsys, folder, "16b", PLAN_ITEM)["sections"] for folder in (host, plain))
     assert list(without) == list(golden["sections"])
-    [added] = [name for name in with_extension if name not in without]
-    assert with_extension[added] == [] and {name: rows for name, rows in with_extension.items() if name != added} == without
+    assert with_extension == without
     said = [_run(capsys, folder, "trace", PLAN_ITEM, "--recipe", "16b", "--since", "HEAD")[1].splitlines() for folder in (host, plain)]
-    assert [line for line in said[0] if not line.startswith(added)] == said[1] and said[1] != []
+    assert said[0] == said[1] and said[1] != []
     assert not any(node in line for line in said[0] for node in (TABLE, DATASTORE))
 
 
@@ -594,12 +612,11 @@ def test_trace_with_the_recipe_of_the_implementer_shows_the_table_to_the_item_th
     checklist.append({**json.loads(json.dumps(checklist[0])), "id": "RESET_TOKEN_TABLE_01", "realises": [CRITERION], "description": "A migration creates the table reset_token."})
     _write_json(host / "spec" / plan, document)
     sections = _ids_of(_pack(capsys, host, "16b", "RESET_TOKEN_TABLE_01"))
-    assert TABLE in sections["obligations"] and FIXTURE in sections["verifiers"]
-    [holding] = [name for name, ids in sections.items() if DATASTORE in ids]
-    assert sections[holding] == [DATASTORE] and holding not in ("obligations", "verifiers")
+    assert FIXTURE in sections["verifiers"]
+    assert [name for name, ids in sections.items() if DATASTORE in ids or TABLE in ids] == ["obligations"]  # the table with the datastore that holds it
     code, text, err = _run(capsys, host, "trace", "RESET_TOKEN_TABLE_01", "--recipe", "16b", "--since", "HEAD")
     assert code == 0, err
-    assert TABLE in text and DATASTORE in text and FIXTURE in text
+    assert f"{TABLE} ({DATASTORE})" in text and FIXTURE in text
 
 
 # --- the ambiguities of an extension data file: the edges (decision 8) ------------------------------------------------------
@@ -720,8 +737,9 @@ def _refuse_the_schema(host: Path) -> str:
     """Give the datastores a role the graph refuses; returns the text of the schema as it was."""
     path = host / "spec" / SCHEMA_PLACE
     good = path.read_text(encoding="utf-8")
-    assert good.count('"role": "context"') == 1
-    path.write_text(good.replace('"role": "context"', '"role": "verifier"'), encoding="utf-8")
+    schema = json.loads(good)
+    datastores(schema)["x-node"]["role"] = "verifier"
+    _write_json(path, schema)
     return good
 
 
@@ -921,7 +939,7 @@ def test_a_step_file_handed_with_its_spec_folder_is_compared_with_the_schema_of_
     sources = {pair.source.id for pair in result.semantic_pairs if pair.check_type == "scope_completeness"}
     assert sources == {"vc:13-extension-manifest"}
     descriptions = [pair.description for pair in result.semantic_pairs if pair.check_type == "scope_completeness"]
-    assert [text for text in descriptions if "'extension_decision'" in text] != [] and [text for text in descriptions if "'tables'" in text] == []
+    assert [text for text in descriptions if "'extension_decision'" in text] != [] and [text for text in descriptions if "'datastores'" in text] == []
 
 
 # --- fix round 1, F4: the entry of an extension is not renamed by id ---------------------------------------------------------------
@@ -942,12 +960,13 @@ def test_the_rename_of_an_extension_entry_is_refused_in_words_and_writes_nothing
 
 
 def test_a_node_of_an_extension_file_is_still_renamed_by_id(capsys: pytest.CaptureFixture[str], host: Path) -> None:
-    """Next to the refusal: the datastore (a context kind of the same file) is renamed, and the table that names it follows."""
+    """Next to the refusal: the datastore (a context kind of the same file) is renamed, and the tables nested in it stay as they were."""
+    before = table(_read(host, DATA_PLACE))
     code, out, err = _run(capsys, host, "node", "rename", DATASTORE, "ds-members")
     assert code == 0, out + err
     document = _read(host, DATA_PLACE)
-    assert [store["datastore_id"] for store in document["datastores"]] == ["ds-members"]
-    assert DATASTORE not in json.dumps(table(document)) and "ds-members" in json.dumps(table(document))
+    assert [(store["datastore_id"], store["aliases"]) for store in document["datastores"]] == [("ds-members", [DATASTORE])]
+    assert table(document) == before and graph_of(host).by_id[TABLE].parent == "ds-members"
 
 
 # --- fix round 1, F5: step create 13 <extension-id> advises a command that works -------------------------------------------------
@@ -1130,5 +1149,5 @@ def test_a_write_by_id_with_the_repo_root_flag_only_writes_what_the_three_flags_
         for place in places:
             assert (twin / "spec" / place).read_text(encoding="utf-8") == (host / "spec" / place).read_text(encoding="utf-8"), (write, place)
     assert all((host / "spec" / place).read_text(encoding="utf-8") != text for place, text in before.items())  # the writes did write, the file and the lock
-    assert _read(twin, DATA_PLACE)["tables"][0]["description"] == "One row for each reset a member asked for."
-    assert [item["table_id"] for item in _read(twin, DATA_PLACE)["tables"]] == [TABLE]
+    assert all_tables(_read(twin, DATA_PLACE))[0]["description"] == "One row for each reset a member asked for."
+    assert [item["table_id"] for item in all_tables(_read(twin, DATA_PLACE))] == [TABLE]

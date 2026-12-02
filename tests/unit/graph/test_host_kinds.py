@@ -27,8 +27,8 @@ from specdev_tools.graph.resolve import resolve_graph
 from specdev_tools.registry.generate import generate_registry
 
 from ._extension import (
-    CRITERION, DATA_PLACE, DATASTORE, DRAFT_2020_12, MANIFEST, PARKED_TABLE, ROADMAP, SCHEMA_PLACE, SECOND_DATA_PLACE, SECOND_SCHEMA_PLACE, STEP_13,
-    TABLE, add_second, criterion, datastores, edit, extension_host, graph_of, lines, read, refusal, second_schema, spec_of, table, table_fields, tables,
+    CRITERION, DATA_PLACE, DATASTORE, DRAFT_2020_12, MANIFEST, PARKED_TABLE, ROADMAP, RULE, SCHEMA_PLACE, SECOND_DATA_PLACE, SECOND_SCHEMA_PLACE, STEP_13,
+    TABLE, TABLES_POINTER, add_second, criterion, datastores, edit, extension_host, graph_of, lines, read, refusal, second_schema, spec_of, table, table_fields, tables,
 )
 from ._synth import BUILD_SPEC, EXAMPLE_SPEC, ROOT, copy_build_spec, make_toolkit, write_json
 
@@ -155,19 +155,24 @@ def test_the_overlay_adds_one_file_of_step_13_per_extension_with_its_kinds(host:
     overlaid = load_kind_registry(str(ROOT), str(spec_of(host)))
     assert _file_patterns(overlaid) == [*_file_patterns(toolkit), DATA_PLACE]  # the toolkit's files first, in their order
     file = overlaid.files[-1]
-    assert (file.step, file.is_glob, [decl.kind for decl in file.kinds]) == ("13", False, ["datastore", "table"])
-    assert [(decl.kind, decl.role, decl.host) for decl in host_kinds(overlaid)] == [("datastore", "context", True), ("table", "obligation-system", True)]
-    assert set(overlaid.kind_names) == set(toolkit.kind_names) | {"datastore", "table"}
+    assert (file.step, file.is_glob, [decl.kind for decl in file.kinds]) == ("13", False, ["datastore", "retention-rule"])
+    assert [decl.kind for decl in file.kinds[0].nested] == ["table"]  # the tables are nested in their datastore
+    assert [(decl.kind, decl.role, decl.host) for decl in host_kinds(overlaid)] == [
+        ("datastore", "context", True), ("table", "obligation-system", True), ("retention-rule", "context", True),
+    ]
+    assert set(overlaid.kind_names) == set(toolkit.kind_names) | {"datastore", "table", "retention-rule"}
     assert overlaid.kind_names == tuple(sorted(overlaid.kind_names))
     decls = _all_decls(overlaid)
     assert (decls["table"].array_path, decls["table"].id_field, decls["table"].map_keyed) == (".tables", "table_id", False)
     assert decls["table"].contract == ("name", "description", "columns", "scope", "scope_reason")
     assert {link.field: (link.kinds, link.required, link.built, link.same_step_kinds) for link in decls["table"].links} == {
         "derives_from": (("fr",), True, True, ()),
-        "part_of": (("datastore",), True, False, ("datastore",)),
         "verified_by": (("fixture", "job"), False, False, ()),
     }
-    assert [decl.kind for decl in _all_decls(overlaid).values() if decl.host] == ["datastore", "table"]  # no toolkit kind is marked
+    assert {link.field: (link.kinds, link.required, link.built, link.same_step_kinds) for link in decls["retention-rule"].links} == {
+        "constrains": (("table",), True, False, ("table",)),
+    }
+    assert [decl.kind for decl in _all_decls(overlaid).values() if decl.host] == ["datastore", "table", "retention-rule"]  # no toolkit kind is marked
 
 
 def test_the_items_of_the_data_file_are_nodes_of_step_13(host: Path) -> None:
@@ -175,11 +180,12 @@ def test_the_items_of_the_data_file_are_nodes_of_step_13(host: Path) -> None:
     found = {node.id: (node.kind, node.step, node.role, node.file, node.jq_path, node.parent) for node in graph.nodes if node.file == DATA_PLACE}
     assert found == {
         DATASTORE: ("datastore", "13", "context", DATA_PLACE, ".datastores[0]", None),
-        TABLE: ("table", "13", "obligation-system", DATA_PLACE, ".tables[0]", None),
-        PARKED_TABLE: ("table", "13", "obligation-system", DATA_PLACE, ".tables[1]", None),
+        TABLE: ("table", "13", "obligation-system", DATA_PLACE, ".datastores[0].tables[0]", DATASTORE),
+        PARKED_TABLE: ("table", "13", "obligation-system", DATA_PLACE, ".datastores[0].tables[1]", DATASTORE),
+        RULE: ("retention-rule", "13", "context", DATA_PLACE, ".retention_rules[0]", None),
     }
     assert [(link.field, link.target) for link in graph.by_id[TABLE].links] == [
-        ("derives_from", "fr-password-reset"), ("part_of", DATASTORE), ("verified_by", "fix-password-reset-reused-token"),
+        ("derives_from", "fr-password-reset"), ("verified_by", "fix-password-reset-reused-token"),
     ]
     assert (graph.by_id[TABLE].scope, graph.by_id[PARKED_TABLE].scope, graph.by_id[DATASTORE].scope) == ("in", "later", None)
     assert graph.shape.kind_steps["table"] == ("13",) and graph.shape.kind_steps["datastore"] == ("13",)
@@ -202,7 +208,12 @@ def test_the_same_registry_object_serves_a_spec_folder_until_a_schema_changes(ho
 def test_two_spec_folders_in_one_process_each_keep_their_own_kinds(tmp_path: Path, host: Path) -> None:
     """The step gate reads a head tree and a baseline tree: one with the extension, one without, one with another."""
     other = extension_host(tmp_path / "other")
-    edit(other, SCHEMA_PLACE, lambda schema: tables(schema)["x-node"].update(kind="relation"))
+
+    def rename(schema: dict[str, Any]) -> None:  # the kind, and the link of the retention rule that names it
+        tables(schema)["x-node"].update(kind="relation")
+        schema["properties"]["retention_rules"]["items"]["properties"]["constrains"]["x-link"].update(kinds=["relation"], same_step_kinds=["relation"])
+
+    edit(other, SCHEMA_PLACE, rename)
     edit(other, ROADMAP, lambda roadmap: criterion(roadmap).update(refines=["ac-password-reset-3"]))
     plain = str(EXAMPLE_SPEC)
     for _round in range(2):
@@ -218,10 +229,11 @@ def test_two_spec_folders_in_one_process_each_keep_their_own_kinds(tmp_path: Pat
 
 def test_two_extensions_give_two_files_in_name_order_and_a_link_may_name_a_kind_of_the_other(host: Path) -> None:
     uses = {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["datastore"], "required": False, "same_step_kinds": ["datastore"]}}
-    add_second(host, second_schema(part_of=uses), {"cache_id": "cache-reset-attempts", "name": "Reset attempts", "derives_from": ["identity-service"], "part_of": [DATASTORE]})
+    # constrains, not part_of: a host part_of names third parties only (item 11)
+    add_second(host, second_schema(constrains=uses), {"cache_id": "cache-reset-attempts", "name": "Reset attempts", "derives_from": ["identity-service"], "constrains": [DATASTORE]})
     overlaid = load_kind_registry(str(ROOT), str(spec_of(host)))
     assert _file_patterns(overlaid)[-2:] == [DATA_PLACE, SECOND_DATA_PLACE]
-    assert [decl.kind for decl in host_kinds(overlaid)] == ["datastore", "table", "cache"]
+    assert [decl.kind for decl in host_kinds(overlaid)] == ["datastore", "table", "retention-rule", "cache"]
     graph = graph_of(host)
     assert (graph.by_id["cache-reset-attempts"].file, graph.by_id["cache-reset-attempts"].step) == (SECOND_DATA_PLACE, "13")
     assert graph.shape.files_by_step["13"] == (MANIFEST, DATA_PLACE, SECOND_DATA_PLACE)
@@ -248,7 +260,12 @@ _IDS = {"type": "array", "items": _ID}
 
 
 def _stock_schema(uri: str) -> dict[str, Any]:
-    """A schema in the vocabulary of the mini toolkit: an array kind, a nested kind, a map-keyed kind, a shared kind by ``$ref``, every link key."""
+    """A schema in the vocabulary of the mini toolkit: an array kind, a nested kind, a map-keyed kind, a shared kind by ``$ref``, every link key.
+
+    Its links between its own kinds use a verb in its design sense (a zone ``constrains`` the warehouse it sets a rule
+    over): a host ``relies_on`` or ``part_of`` names third parties only (item 11, ``test_host_verb_targets``), and
+    ``depends_on`` orders nodes of one kind.
+    """
     return {
         "$schema": DRAFT_2020_12,
         "$id": uri,
@@ -263,7 +280,7 @@ def _stock_schema(uri: str) -> dict[str, Any]:
                     "properties": {
                         "warehouse_id": _ID, "name": {"type": "string"}, "lifecycle": {"$ref": "vc:core:graph#lifecycle"},
                         "derives_from": {**_IDS, "x-link": {"kinds": ["capability"], "required": True, "built": True}},
-                        "relies_on": {**_IDS, "x-link": {"kinds": ["capability"], "required": False, "roles": ["obligation-system"], "same_step_kinds": []}},
+                        "constrains": {**_IDS, "x-link": {"kinds": ["capability"], "required": False, "roles": ["obligation-system"], "same_step_kinds": []}},
                     },
                 },
             },
@@ -271,7 +288,10 @@ def _stock_schema(uri: str) -> dict[str, Any]:
             "zones": {
                 "type": "object",
                 "x-node": {"kind": "zone", "role": "context", "contract": ["name"], "map_keyed": True},
-                "additionalProperties": {"type": "object", "properties": {"name": {"type": "string"}, "lifecycle": {"$ref": "vc:core:graph#lifecycle"}}},
+                "additionalProperties": {"type": "object", "properties": {
+                    "name": {"type": "string"}, "lifecycle": {"$ref": "vc:core:graph#lifecycle"},
+                    "constrains": {**_IDS, "x-link": {"kinds": ["warehouse"], "required": True, "same_step_kinds": ["warehouse"]}},
+                }},
             },
             "ambiguities": {"$ref": "vc:core:ambiguity-fixture#/$defs/ambiguityList"},
         },
@@ -284,7 +304,6 @@ def _stock_schema(uri: str) -> dict[str, Any]:
                     "shelf_id": _ID, "name": {"type": "string"}, "lifecycle": {"$ref": "vc:core:graph#lifecycle"},
                     "scope": {"$ref": "vc:core:graph#scope"}, "scope_reason": {"$ref": "vc:core:graph#scopeReason"},
                     "derives_from": {**_IDS, "x-link": {"kinds": ["fr", "seed"], "required": True, "built": True, "additional_kinds": ["seed"]}},
-                    "part_of": {**_IDS, "x-link": {"kinds": ["warehouse"], "required": True, "same_step_kinds": ["warehouse"]}},
                     "about": {"type": "array", "items": {"$ref": "vc:core:graph#nodeId"}, "x-link": {"kinds": "*", "required": False}},
                     "bins": {
                         "type": "array",
@@ -299,9 +318,9 @@ def _stock_schema(uri: str) -> dict[str, Any]:
 
 _STOCK_DATA = {
     "$schema": "vc:ext-01-stock",
-    "warehouses": [{"warehouse_id": "wh-north", "name": "North", "derives_from": ["cap-login"], "relies_on": ["shelf-a"]}],
-    "shelves": [{"shelf_id": "shelf-a", "name": "A", "derives_from": ["fr-login"], "part_of": ["wh-north"], "bins": [{"bin_id": "bin-a-1", "label": "A1"}]}],
-    "zones": {"zone-cold": {"name": "Cold"}},
+    "warehouses": [{"warehouse_id": "wh-north", "name": "North", "derives_from": ["cap-login"], "constrains": ["shelf-a"]}],
+    "shelves": [{"shelf_id": "shelf-a", "name": "A", "derives_from": ["fr-login"], "bins": [{"bin_id": "bin-a-1", "label": "A1"}]}],
+    "zones": {"zone-cold": {"name": "Cold", "constrains": ["wh-north"]}},
     "ambiguities": [{"ambiguity_id": "amb-shelf", "text": "How deep is a shelf?", "about": ["fr-login"]}],
 }
 """The open item is about an upstream node: one about a node of its own step is E702, as in every step file."""
@@ -314,9 +333,11 @@ def _of_step_13(generated: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     return found[0]
 
 
-def _without_host_mark(decl: KindDecl, dropped_link: str) -> KindDecl:
+def _without_host_mark(decl: KindDecl, dropped_link: tuple[str, str]) -> KindDecl:
+    """*decl* as the generator gives it: no host mark, and without the link *dropped_link* (kind, field) the overlay widens by role."""
+    kind, dropped = dropped_link
     return dataclasses.replace(
-        decl, host=False, links=tuple(link for link in decl.links if link.field != dropped_link),
+        decl, host=False, links=tuple(link for link in decl.links if (decl.kind, link.field) != (kind, dropped)),
         nested=tuple(_without_host_mark(child, dropped_link) for child in decl.nested),
     )
 
@@ -360,12 +381,13 @@ def test_the_parsed_host_kinds_are_the_generated_ones_but_for_the_host_mark_and_
     step_file = next(file for file in as_step.files if file.pattern == _of_step_13(generated)[0])
     assert host_file.step == step_file.step == "13"
     assert overlaid.kind_names == as_step.kind_names
-    assert [_without_host_mark(decl, "relies_on") for decl in host_file.kinds] == [_without_host_mark(decl, "relies_on") for decl in step_file.kinds]
+    widened = ("warehouse", "constrains")
+    assert [_without_host_mark(decl, widened) for decl in host_file.kinds] == [_without_host_mark(decl, widened) for decl in step_file.kinds]
     assert [decl.kind for decl in host_kinds(overlaid)] == ["warehouse", "shelf", "bin", "zone"] and host_kinds(as_step) == ()
     assert not _all_decls(overlaid)["ambiguity-item"].host  # reached by $ref: the toolkit's kind, registered once more
     # the link that declares roles: the host kind of the role is added, the toolkit's kinds of that role (fr, criterion) are not
-    assert _link_kinds(as_step, "warehouse", "relies_on") == ("capability",)
-    assert _link_kinds(overlaid, "warehouse", "relies_on") == ("capability", "shelf")
+    assert _link_kinds(as_step, "warehouse", "constrains") == ("capability",)
+    assert _link_kinds(overlaid, "warehouse", "constrains") == ("capability", "shelf")
     assert {decl.kind for decl in _all_decls(overlaid).values() if decl.role == "obligation-system"} >= {"fr", "criterion", "shelf"}
 
 
@@ -379,8 +401,8 @@ def test_the_nodes_of_a_synthetic_extension_are_built_nested_and_map_keyed(stock
     }
     assert graph.by_id["shelf-a"].children == ("bin-a-1",) and graph.by_id["bin-a-1"].jq_path == ".shelves[0].bins[0]"
     added = [error for error in resolve_graph(graph) if error.render() not in {found.render() for found in resolve_graph(build_graph(str(BUILD_SPEC), str(toolkit)))}]
-    # relies_on accepts the shelf (no E701) only because the overlay added it by role; nothing declares it a same-step target, so the direction rule speaks
-    assert [(error.code, error.node_id, error.owner, error.target) for error in added] == [("E702", "wh-north", "step:13", "relies_on->shelf-a")]
+    # constrains accepts the shelf (no E701) only because the overlay added it by role; nothing declares it a same-step target, so the direction rule speaks
+    assert [(error.code, error.node_id, error.owner, error.target) for error in added] == [("E702", "wh-north", "step:13", "constrains->shelf-a")]
     assert "the target is in the same step and a shelf is not declared as a same-step target of the field" in added[0].message
 
 
@@ -392,7 +414,7 @@ def test_a_host_kind_may_not_take_a_role_other_than_context_and_obligation_syste
     edit(host, SCHEMA_PLACE, lambda schema: tables(schema)["x-node"].update(role=role))
     error = refusal(host)
     assert (error.code, error.owner, error.node_id) == ("E520", STEP_13, None)
-    assert [line for line in lines(error) if f"an extension kind may not take the role '{role}'" in line and line.startswith(f"{SCHEMA_PLACE} /properties/tables")] != []
+    assert [line for line in lines(error) if f"an extension kind may not take the role '{role}'" in line and line.startswith(f"{SCHEMA_PLACE} {TABLES_POINTER}")] != []
     assert "context and obligation-system" in error.message
 
 
@@ -403,7 +425,9 @@ def test_the_two_roles_a_host_kind_may_take_are_accepted(host: Path) -> None:
     assert [line for line in lines(error) if "may not take the role" in line] == []
     assert len([line for line in lines(error) if line.startswith("ANNOT-08") and "'datastore'" in line]) == 3
     edit(host, SCHEMA_PLACE, lambda schema: datastores(schema)["x-node"].update(role="context"))
-    assert [(decl.kind, decl.role) for decl in host_kinds(load_kind_registry(str(ROOT), str(spec_of(host))))] == [("datastore", "context"), ("table", "obligation-system")]
+    assert [(decl.kind, decl.role) for decl in host_kinds(load_kind_registry(str(ROOT), str(spec_of(host))))] == [
+        ("datastore", "context"), ("table", "obligation-system"), ("retention-rule", "context"),
+    ]
 
 
 @pytest.mark.parametrize(("key", "value"), [("step", "13"), ("step", "04"), ("files", ["extensions/ext_01_database.json"]), ("files", ["impl_context/ms_*_plan.json"])])
@@ -411,7 +435,7 @@ def test_a_host_kind_may_not_set_its_step_or_its_files(host: Path, key: str, val
     edit(host, SCHEMA_PLACE, lambda schema: tables(schema)["x-node"].update({key: value}))
     error = refusal(host)
     assert (error.code, error.owner) == ("E520", STEP_13)
-    assert [line for line in lines(error) if f"an extension kind may not set '{key}'" in line and line.startswith(f"{SCHEMA_PLACE} /properties/tables")] != []
+    assert [line for line in lines(error) if f"an extension kind may not set '{key}'" in line and line.startswith(f"{SCHEMA_PLACE} {TABLES_POINTER}")] != []
     assert len(lines(error)) == 1
 
 
@@ -439,7 +463,7 @@ def test_one_e520_lists_every_line_and_no_kind_of_any_extension_is_loaded(host: 
     error = raised.value.error
     assert (error.code, error.owner) == ("E520", STEP_13)
     assert len(lines(error)) == 2
-    assert [line.split(":")[0] for line in lines(error)] == [f"{SCHEMA_PLACE} /properties/tables", f"{SECOND_SCHEMA_PLACE} /properties/caches"]
+    assert [line.split(":")[0] for line in lines(error)] == [f"{SCHEMA_PLACE} {TABLES_POINTER}", f"{SECOND_SCHEMA_PLACE} /properties/caches"]
     assert str(host) not in error.message  # the schema is named by its place in the spec folder
     with pytest.raises(KindRegistryError):
         graph_of(host)  # the first extension's schema is correct but for the one line: none of its kinds is loaded either
@@ -464,7 +488,7 @@ LINT_CASES: dict[str, tuple[Any, list[str]]] = {
     # name: (an edit of the schema, the words one line of the E520 holds)
     "a kind name the toolkit has": (
         lambda schema: tables(schema)["x-node"].update(kind="fr"),
-        ["ANNOT-02 kind 'fr' is declared at more than one site", "schema/04_fr_list.schema.json", f"{SCHEMA_PLACE} /properties/tables"],
+        ["ANNOT-02 kind 'fr' is declared at more than one site", "schema/04_fr_list.schema.json", f"{SCHEMA_PLACE} {TABLES_POINTER}"],
     ),
     "a role outside the closed list": (
         lambda schema: tables(schema)["x-node"].update(role="storage"), ["ANNOT-01", SCHEMA_PLACE, "invalid x-node", "'storage'"],
@@ -473,7 +497,7 @@ LINT_CASES: dict[str, tuple[Any, list[str]]] = {
         lambda schema: tables(schema)["x-node"].update(colour="blue"), ["ANNOT-01", SCHEMA_PLACE, "invalid x-node", "colour"],
     ),
     "a link field that is not a verb": (
-        lambda schema: _rename_field(schema, "part_of", "stores"),
+        lambda schema: _rename_field(schema, "derives_from", "stores"),
         ["ANNOT-05", SCHEMA_PLACE, "x-link field 'stores' is not a verb of linkVerb"],
     ),
     "a link to a kind nobody declares": (
@@ -499,6 +523,24 @@ LINT_CASES: dict[str, tuple[Any, list[str]]] = {
     "an empty roles list": (
         lambda schema: table_fields(schema)["derives_from"]["x-link"].update(roles=[]), ["ANNOT-01", SCHEMA_PLACE, "invalid x-link"],
     ),
+    # R3 #1: before, accepted, and E745 then told the author to list an FR as the verifier of a task criterion
+    "a verified_by that names a kind that is no verifier": (
+        lambda schema: table_fields(schema)["verified_by"]["x-link"].update(kinds=["fixture", "fr", "api"]),
+        [f"{SCHEMA_PLACE} {TABLES_POINTER}/items/properties/verified_by: the x-link verified_by names the kinds 'fr' and 'api', "
+         "which are no verifiers: verified_by names what proves the item, and the kinds that prove are the verifiers fixture and job"],
+    ),
+    "a verified_by that names any kind": (
+        lambda schema: table_fields(schema)["verified_by"]["x-link"].update(kinds="*"),
+        [f"{SCHEMA_PLACE} {TABLES_POINTER}/items/properties/verified_by: the x-link verified_by names any kind ('*'), "
+         "and not every kind is a verifier: verified_by names what proves the item, and the kinds that prove are the verifiers fixture and job"],
+    ),
+    # R2 #1: before, a link field on a column of a table was read as nothing and the schema accepted
+    "a link field below the item": (
+        lambda schema: table_fields(schema)["columns"]["items"]["properties"].update(constrains=dict(table_fields(schema)["derives_from"])),
+        ["ANNOT-05", f"{SCHEMA_PLACE} {TABLES_POINTER}/items/properties/columns/items/properties/constrains",
+         "x-link field 'constrains' does not sit on a node item: an x-link is a property of the item an x-node declares, "
+         "and no link is read from a property of an object or array further down the item"],
+    ),
 }
 
 
@@ -515,11 +557,11 @@ def test_a_host_schema_that_fails_the_annotation_lint_stops_the_graph_with_one_e
 def test_a_kind_name_that_two_extensions_declare_is_refused_naming_both_schema_files(host: Path) -> None:
     add_second(host, second_schema(kind="table", role="context"), {"cache_id": "cache-reset-attempts", "name": "Reset attempts", "derives_from": ["identity-service"]})
     matching = [line for line in lines(refusal(host)) if line.startswith("ANNOT-02 kind 'table' is declared at more than one site")]
-    assert len(matching) == 1 and f"{SCHEMA_PLACE} /properties/tables" in matching[0] and f"{SECOND_SCHEMA_PLACE} /properties/caches" in matching[0]
+    assert len(matching) == 1 and f"{SCHEMA_PLACE} {TABLES_POINTER}" in matching[0] and f"{SECOND_SCHEMA_PLACE} /properties/caches" in matching[0]
 
 
 def test_the_example_schema_as_it_is_passes_the_lint(host: Path) -> None:
-    assert sorted(decl.kind for decl in host_kinds(load_kind_registry(str(ROOT), str(spec_of(host))))) == ["datastore", "table"]
+    assert sorted(decl.kind for decl in host_kinds(load_kind_registry(str(ROOT), str(spec_of(host))))) == ["datastore", "retention-rule", "table"]
 
 
 # --- decision 5: refines opens to host obligation kinds, by role --------------------------------------------------------
@@ -576,13 +618,13 @@ def test_an_empty_link_list_a_link_listed_twice_and_an_id_with_a_brace(host: Pat
     def change(document: dict[str, Any]) -> None:
         table(document)["derives_from"] = ["fr-password-reset", "fr-password-reset"]
         table(document, PARKED_TABLE)["derives_from"] = []
-        document["tables"].append({"table_id": "tbl-{audit}", "name": "audit", "description": "x", "columns": [], "derives_from": ["fr-password-reset"], "part_of": [DATASTORE]})
+        document["datastores"][0]["tables"].append({"table_id": "tbl-{audit}", "name": "audit", "description": "x", "columns": [], "derives_from": ["fr-password-reset"]})
 
     edit(host, DATA_PLACE, change)
     graph = graph_of(host)
     assert [link.target for link in graph.by_id[TABLE].links if link.field == "derives_from"] == ["fr-password-reset", "fr-password-reset"]
-    assert [link.field for link in graph.by_id[PARKED_TABLE].links] == ["part_of"]
-    assert (graph.by_id["tbl-{audit}"].kind, graph.by_id["tbl-{audit}"].jq_path) == ("table", ".tables[2]")
+    assert graph.by_id[PARKED_TABLE].links == ()
+    assert (graph.by_id["tbl-{audit}"].kind, graph.by_id["tbl-{audit}"].jq_path) == ("table", ".datastores[0].tables[2]")
     assert [error.render() for error in resolve_graph(graph)] == []
 
 
@@ -647,7 +689,7 @@ def test_a_schema_with_no_annotation_whose_definition_reaches_itself_declares_no
     before = load_kind_registry(str(ROOT), str(spec_of(host)))
     _write_schemas(host, _plain_groups(shape))
     after = load_kind_registry(str(ROOT), str(spec_of(host)))
-    assert _file_patterns(after) == _file_patterns(before) and [decl.kind for decl in host_kinds(after)] == ["datastore", "table"]
+    assert _file_patterns(after) == _file_patterns(before) and [decl.kind for decl in host_kinds(after)] == ["datastore", "table", "retention-rule"]
     assert TABLE in graph_of(host).by_id
 
 
@@ -739,19 +781,19 @@ def test_a_kind_whose_items_hold_a_plain_tree_is_loaded_once_and_the_tree_is_dat
 ITEM_CASES: dict[str, tuple[Any, list[str]]] = {
     # name: (an edit of the example schema, the words the one line of the E520 holds: the place, the kind and the entry)
     "a contract entry that is no property of the item": (
-        lambda schema: tables(schema)["x-node"].update(contract=["title"]), [f"{SCHEMA_PLACE} /properties/tables", "contract", "'table'", "'title'"],
+        lambda schema: tables(schema)["x-node"].update(contract=["title"]), [f"{SCHEMA_PLACE} {TABLES_POINTER}", "contract", "'table'", "'title'"],
     ),
     "one of several contract entries is no property": (
         lambda schema: datastores(schema)["x-node"]["contract"].append("region"), [f"{SCHEMA_PLACE} /properties/datastores", "contract", "'datastore'", "'region'"],
     ),
     "the id property in the contract": (
-        lambda schema: tables(schema)["x-node"]["contract"].append("table_id"), [f"{SCHEMA_PLACE} /properties/tables", "contract", "'table'", "'table_id'", "id"],
+        lambda schema: tables(schema)["x-node"]["contract"].append("table_id"), [f"{SCHEMA_PLACE} {TABLES_POINTER}", "contract", "'table'", "'table_id'", "id"],
     ),
     "a link field in the contract": (
-        lambda schema: tables(schema)["x-node"]["contract"].append("part_of"), [f"{SCHEMA_PLACE} /properties/tables", "contract", "'table'", "'part_of'", "link"],
+        lambda schema: tables(schema)["x-node"]["contract"].append("derives_from"), [f"{SCHEMA_PLACE} {TABLES_POINTER}", "contract", "'table'", "'derives_from'", "link"],
     ),
     "the id property is not required of an item": (
-        lambda schema: tables(schema)["items"]["required"].remove("table_id"), [f"{SCHEMA_PLACE} /properties/tables", "'table'", "'table_id'", "required"],
+        lambda schema: tables(schema)["items"]["required"].remove("table_id"), [f"{SCHEMA_PLACE} {TABLES_POINTER}", "'table'", "'table_id'", "required"],
     ),
     "the item requires nothing": (
         lambda schema: datastores(schema)["items"].pop("required"), [f"{SCHEMA_PLACE} /properties/datastores", "'datastore'", "'datastore_id'", "required"],
@@ -987,4 +1029,23 @@ def test_a_host_kind_with_no_item_schema_gets_the_line_of_the_lint_and_no_line_a
     error = refusal(host)
     assert (error.code, error.owner) == ("E520", STEP_13)
     [line] = lines(error)
-    assert f"{SCHEMA_PLACE} /properties/tables" in line and "'table'" in line and "items" in line
+    assert f"{SCHEMA_PLACE} {TABLES_POINTER}" in line and "'table'" in line and "items" in line
+
+
+# --- the built rule of a host derives_from (R3 #2) ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("flag", [True, None, False])
+def test_a_host_derives_from_carries_built_whatever_its_annotation_says(host: Path, flag: bool | None) -> None:
+    """Design 4.4: ``derives_from`` carries built (from derived obligations to a coarse one), and a field name never
+    changes meaning between steps; so the flag of a host's ``x-link`` neither gives nor takes it away."""
+    def change(schema: dict[str, Any]) -> None:
+        link = table_fields(schema)["derives_from"]["x-link"]
+        if flag is None:
+            link.pop("built", None)
+        else:
+            link["built"] = flag
+
+    edit(host, SCHEMA_PLACE, change)
+    links = {link.field: link.built for link in _all_decls(load_kind_registry(str(ROOT), str(spec_of(host))))["table"].links}
+    assert links["derives_from"] is True and links["verified_by"] is False, links

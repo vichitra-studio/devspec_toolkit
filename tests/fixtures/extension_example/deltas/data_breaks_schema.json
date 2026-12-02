@@ -5,6 +5,8 @@
       "op": "set",
       "file": "spec/extensions/ext_01_database.json",
       "path": [
+        "datastores",
+        0,
         "tables",
         0,
         "columns"

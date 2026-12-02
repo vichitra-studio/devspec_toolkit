@@ -20,7 +20,8 @@ import re
 import shlex
 from collections.abc import Callable
 from typing import Any
-from urllib.parse import urldefrag, urljoin
+
+from referencing.exceptions import CannotDetermineSpecification
 
 from .lint import lint_canon_dirs
 from .registry import CanonicalRegistry
@@ -243,7 +244,7 @@ def _validate_document_integrity(
             ))
 
     declared_ids = _collect_declared_canonical_refs(data)
-    observed_ids = _collect_used_canonical_ref_ids(data)
+    observed_ids = set(used_canonical_refs(data))
     missing_ids = sorted(observed_ids - declared_ids)
     extra_ids = sorted(declared_ids - observed_ids)
     if missing_ids:
@@ -298,19 +299,25 @@ def _collect_declared_canonical_refs(data: Any) -> set[str]:
     return refs
 
 
-def _collect_used_canonical_ref_ids(obj: Any) -> set[str]:
-    refs: set[str] = set()
+def used_canonical_refs(obj: Any) -> dict[str, dict[str, Any]]:
+    """The canonical refs *obj* uses: each ``cn:`` id under a key that ends ``_ref``, mapped to the first ref object met
+    with it, in the order met (dicts and lists are walked whole)."""
+    found: dict[str, dict[str, Any]] = {}
+    _add_used_canonical_refs(obj, found)
+    return found
+
+
+def _add_used_canonical_refs(obj: Any, found: dict[str, dict[str, Any]]) -> None:
     if isinstance(obj, dict):
         for key, value in obj.items():
             if key.endswith("_ref") and isinstance(value, dict):
                 cid = value.get("id")
                 if isinstance(cid, str) and cid.startswith("cn:"):
-                    refs.add(cid)
-            refs.update(_collect_used_canonical_ref_ids(value))
+                    found.setdefault(cid, value)
+            _add_used_canonical_refs(value, found)
     elif isinstance(obj, list):
         for value in obj:
-            refs.update(_collect_used_canonical_ref_ids(value))
-    return refs
+            _add_used_canonical_refs(value, found)
 
 
 def _collect_observed_semantics(obj: Any, observed: dict[tuple[str, str], dict[str, list[str]]], rel: str = "") -> None:
@@ -384,7 +391,6 @@ def _validate_unresolved_candidates(
     for field_path, kind, value in _collect_unresolved_candidates(
         data,
         schema=schema,
-        schema_root=schema,
         current_schema_uri=schema_uri,
         schema_registry=schema_registry,
         allow_fallback=schema is None,
@@ -411,22 +417,15 @@ def _collect_unresolved_candidates(
     obj: Any,
     schema: Any = None,
     path: str = "",
-    schema_root: dict[str, Any] | None = None,
     current_schema_uri: str | None = None,
     schema_registry: SchemaRegistry | None = None,
     allow_fallback: bool = True,
 ) -> list[tuple[str, str, str]]:
     unresolved: list[tuple[str, str, str]] = []
-    schema_node, schema_root_ctx, schema_uri_ctx = _resolve_schema_node(
-        schema,
-        schema_root,
-        schema_registry=schema_registry,
-        current_schema_uri=current_schema_uri,
-    )
+    schema_node, schema_uri_ctx = _resolve_schema_node(schema, schema_registry, current_schema_uri)
     if isinstance(obj, dict):
         schema_props = _schema_properties(
             schema_node,
-            schema_root_ctx,
             schema_registry=schema_registry,
             current_schema_uri=schema_uri_ctx,
         )
@@ -445,21 +444,18 @@ def _collect_unresolved_candidates(
             child_schema = _schema_property(
                 schema_node,
                 key,
-                schema_root_ctx,
                 schema_registry=schema_registry,
                 current_schema_uri=schema_uri_ctx,
             )
             child_schema_node: Any = None
-            child_schema_root: dict[str, Any] | None = schema_root_ctx
             child_schema_uri: str | None = schema_uri_ctx
             if child_schema is not None:
-                child_schema_node, child_schema_root, child_schema_uri = child_schema
+                child_schema_node, child_schema_uri = child_schema
             unresolved.extend(
                 _collect_unresolved_candidates(
                     value,
                     child_schema_node,
                     next_path,
-                    child_schema_root,
                     current_schema_uri=child_schema_uri,
                     schema_registry=schema_registry,
                     allow_fallback=allow_fallback,
@@ -468,15 +464,13 @@ def _collect_unresolved_candidates(
     elif isinstance(obj, list):
         item_schema = _schema_items(
             schema_node,
-            schema_root_ctx,
             schema_registry=schema_registry,
             current_schema_uri=schema_uri_ctx,
         )
         item_schema_node: Any = None
-        item_schema_root: dict[str, Any] | None = schema_root_ctx
         item_schema_uri: str | None = schema_uri_ctx
         if item_schema is not None:
-            item_schema_node, item_schema_root, item_schema_uri = item_schema
+            item_schema_node, item_schema_uri = item_schema
         for idx, value in enumerate(obj):
             next_path = f"{path}[{idx}]"
             unresolved.extend(
@@ -484,7 +478,6 @@ def _collect_unresolved_candidates(
                     value,
                     item_schema_node,
                     next_path,
-                    item_schema_root,
                     current_schema_uri=item_schema_uri,
                     schema_registry=schema_registry,
                     allow_fallback=allow_fallback,
@@ -587,21 +580,20 @@ def _place_of(path: str, spec_folder: str) -> str:
 
 def _host_names(repo_root: str, spec_folder: str) -> tuple[str, str]:
     """The spec folder *spec_folder* and the toolkit *repo_root* as a person names them in a command run from the host
-    root: ``("spec", "./devspec_toolkit")``.
+    root: ``("spec", "./devspec_toolkit")`` (``gitview.names_from_host``).
 
     The host root is the top of the git working tree that holds the spec folder; outside a repository (or when git
     does not answer) the folder that holds the spec folder, as ``spec-check`` derives it without ``--git-root``
-    (``gitview.host_root_of``).  The toolkit is named by ``toolkit_from_host``: the wrapper ``tools/run_specdev.sh``
-    passes no root, and ``--repo-root`` defaults to the folder it is run from.
+    (``gitview.host_root_of``).  The wrapper ``tools/run_specdev.sh`` passes no root, and ``--repo-root`` defaults to
+    the folder it is run from.
     """
-    from ..graph.gitview import GitViewError, git_top_level, host_root_of, relative_inside
+    from ..graph.gitview import GitViewError, git_top_level, host_root_of, names_from_host
 
     try:
         host_root = git_top_level(spec_folder) or host_root_of(spec_folder)
     except GitViewError:
         host_root = host_root_of(spec_folder)
-    spec_shown = relative_inside(host_root, spec_folder) or os.path.basename(os.path.abspath(spec_folder)) or "."
-    return spec_shown, toolkit_from_host(host_root, repo_root)
+    return names_from_host(host_root, spec_folder, repo_root)
 
 
 def _autofix_arguments(names: tuple[str, str]) -> str:
@@ -612,19 +604,6 @@ def _autofix_arguments(names: tuple[str, str]) -> str:
     """
     spec_shown, toolkit = names
     return f"{shlex.quote(spec_shown)} --repo-root {shlex.quote(toolkit)}"
-
-
-def toolkit_from_host(host_root: str, repo_root: str) -> str:
-    """The toolkit folder *repo_root* as named from *host_root*: ``./<path>`` inside it, ``.`` for the host root itself,
-    its absolute path outside.  The folder that holds the toolkit is resolved and the toolkit keeps its own name, so a
-    toolkit reached through a link inside the host (as a submodule is checked out) is named by that link."""
-    toolkit = os.path.join(os.path.realpath(os.path.dirname(os.path.abspath(repo_root))), os.path.basename(os.path.abspath(repo_root)))
-    host = os.path.realpath(host_root)
-    if toolkit == host or os.path.realpath(toolkit) == host:
-        return "."
-    if toolkit.startswith(host.rstrip(os.sep) + os.sep):
-        return "./" + os.path.relpath(toolkit, host).replace(os.sep, "/")
-    return os.path.realpath(repo_root)
 
 
 def _once(make: Callable[[], tuple[str, str]]) -> Callable[[], tuple[str, str]]:
@@ -711,62 +690,33 @@ def _load_document_schema(
 
 def _resolve_schema_node(
     schema_node: Any,
-    schema_root: dict[str, Any] | None,
-    schema_registry: SchemaRegistry | None = None,
-    current_schema_uri: str | None = None,
-) -> tuple[Any, dict[str, Any] | None, str | None]:
-    if not isinstance(schema_node, dict):
-        return schema_node, schema_root, current_schema_uri
-    ref = schema_node.get("$ref")
-    if not isinstance(ref, str):
-        return schema_node, schema_root, current_schema_uri
-    if ref.startswith("#/") and isinstance(schema_root, dict):
-        resolved = _resolve_json_pointer(schema_root, ref[1:])
-        if resolved is not None:
-            return resolved, schema_root, current_schema_uri
-    resolved_uri, resolved_pointer = _resolve_ref_uri(ref, current_schema_uri)
-    if schema_registry is not None and resolved_uri:
-        resolved_schema = _load_schema_by_uri(schema_registry, resolved_uri)
-        if isinstance(resolved_schema, dict):
-            if not resolved_pointer:
-                return resolved_schema, resolved_schema, resolved_uri
-            if resolved_pointer.startswith("/"):
-                resolved = _resolve_json_pointer(resolved_schema, resolved_pointer)
-                if resolved is not None:
-                    return resolved, resolved_schema, resolved_uri
-    return schema_node, schema_root, current_schema_uri
+    schema_registry: SchemaRegistry | None,
+    current_schema_uri: str | None,
+) -> tuple[Any, str | None]:
+    """What the ``$ref`` of *schema_node* names and the base URI in force there; *schema_node* and *current_schema_uri* themselves when it has no ``$ref`` or the ``$ref`` names nothing.
 
-
-def _resolve_json_pointer(doc: dict[str, Any], pointer: str) -> Any | None:
-    node: Any = doc
-    parts = [p for p in pointer.split("/") if p]
-    for raw in parts:
-        key = raw.replace("~1", "/").replace("~0", "~")
-        if isinstance(node, dict) and key in node:
-            node = node[key]
-            continue
-        if isinstance(node, list):
-            try:
-                idx = int(key)
-            except ValueError:
-                return None
-            if 0 <= idx < len(node):
-                node = node[idx]
-                continue
-        return None
-    return node
+    The ``$ref`` is read by the registry's reader (``SchemaRegistry.ref_reader``: the validator's reading), against the
+    base in force where it stands; one hop, as the walk of the data asks for one schema at a time.
+    """
+    ref = schema_node.get("$ref") if isinstance(schema_node, dict) else None
+    if not isinstance(ref, str) or schema_registry is None:
+        return schema_node, current_schema_uri
+    try:
+        reader = schema_registry.ref_reader()
+    except CannotDetermineSpecification:  # a schema of the store names no dialect: validating the file reports it (E521)
+        return schema_node, current_schema_uri
+    hit = reader.target(ref, current_schema_uri or "", schema_node)
+    return (hit[0], hit[1].base) if hit is not None else (schema_node, current_schema_uri)
 
 
 def _schema_properties(
     schema_node: Any,
-    schema_root: dict[str, Any] | None,
     schema_registry: SchemaRegistry | None = None,
     current_schema_uri: str | None = None,
 ) -> dict[str, Any]:
     props: dict[str, Any] = {}
-    for candidate, _, _ in _schema_candidates(
+    for candidate, _ in _schema_candidates(
         schema_node,
-        schema_root,
         schema_registry=schema_registry,
         current_schema_uri=current_schema_uri,
     ):
@@ -779,54 +729,44 @@ def _schema_properties(
 def _schema_property(
     schema_node: Any,
     key: str,
-    schema_root: dict[str, Any] | None,
     schema_registry: SchemaRegistry | None = None,
     current_schema_uri: str | None = None,
-) -> tuple[Any, dict[str, Any] | None, str | None] | None:
-    for candidate, candidate_root, candidate_uri in _schema_candidates(
+) -> tuple[Any, str | None] | None:
+    for candidate, candidate_uri in _schema_candidates(
         schema_node,
-        schema_root,
         schema_registry=schema_registry,
         current_schema_uri=current_schema_uri,
     ):
         cand_props = candidate.get("properties")
         if isinstance(cand_props, dict) and key in cand_props:
-            return cand_props[key], candidate_root, candidate_uri
+            return cand_props[key], candidate_uri
     return None
 
 
 def _schema_items(
     schema_node: Any,
-    schema_root: dict[str, Any] | None,
     schema_registry: SchemaRegistry | None = None,
     current_schema_uri: str | None = None,
-) -> tuple[Any, dict[str, Any] | None, str | None] | None:
-    for candidate, candidate_root, candidate_uri in _schema_candidates(
+) -> tuple[Any, str | None] | None:
+    for candidate, candidate_uri in _schema_candidates(
         schema_node,
-        schema_root,
         schema_registry=schema_registry,
         current_schema_uri=current_schema_uri,
     ):
         if "items" in candidate:
-            return candidate.get("items"), candidate_root, candidate_uri
+            return candidate.get("items"), candidate_uri
     return None
 
 
 def _schema_candidates(
     schema_node: Any,
-    schema_root: dict[str, Any] | None,
     schema_registry: SchemaRegistry | None = None,
     current_schema_uri: str | None = None,
-) -> list[tuple[dict[str, Any], dict[str, Any] | None, str | None]]:
-    resolved, resolved_root, resolved_uri = _resolve_schema_node(
-        schema_node,
-        schema_root,
-        schema_registry=schema_registry,
-        current_schema_uri=current_schema_uri,
-    )
+) -> list[tuple[dict[str, Any], str | None]]:
+    resolved, resolved_uri = _resolve_schema_node(schema_node, schema_registry, current_schema_uri)
     if not isinstance(resolved, dict):
         return []
-    out = [(resolved, resolved_root, resolved_uri)]
+    out = [(resolved, resolved_uri)]
     for key in ("allOf", "anyOf", "oneOf"):
         values = resolved.get(key)
         if isinstance(values, list):
@@ -834,29 +774,11 @@ def _schema_candidates(
                 out.extend(
                     _schema_candidates(
                         value,
-                        resolved_root,
                         schema_registry=schema_registry,
                         current_schema_uri=resolved_uri,
                     )
                 )
     return out
-
-
-def _resolve_ref_uri(ref: str, current_schema_uri: str | None) -> tuple[str | None, str]:
-    if not isinstance(ref, str) or not ref:
-        return None, ""
-    if ref.startswith("#"):
-        return current_schema_uri, ref[1:]
-    absolute_ref = urljoin(current_schema_uri or "", ref)
-    base_uri, fragment = urldefrag(absolute_ref)
-    return (base_uri or None), f"/{fragment}" if fragment and not fragment.startswith("/") else fragment
-
-
-def _load_schema_by_uri(schema_registry: SchemaRegistry, schema_uri: str) -> dict[str, Any] | None:
-    try:
-        schema = schema_registry.load(schema_uri)
-    except (FileNotFoundError, OSError, json.JSONDecodeError, ValueError, TypeError):
-        return None
     if isinstance(schema, dict):
         return schema
     return None

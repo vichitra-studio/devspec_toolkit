@@ -1,7 +1,9 @@
 """The context packs of a host with extension kinds (DEVSPEC-245, piece B, decision 7).
 
-The obligation kinds of an extension join the ``obligations`` section of the packs; the context kinds they link to go
-in one more section, which exists only when the host has such kinds.  The pack named 16a and 16c; the lead then ruled
+The obligation kinds of an extension join the ``obligations`` section of the packs, each refined one with every node
+that holds it (the example's table with its datastore: containment is nesting, the operator's ruling "nesting, no
+link"); the context children of an obligation and what its links name of the host's kinds (``depends_on`` between
+tables, which orders within one kind) go in one more section, which exists only when the host has such kinds.  The pack named 16a and 16c; the lead then ruled
 that 16b is meant too (the coding agent builds the table and must see it).  The 16b pack of the plain example and its
 twelve section names do not change, and a host with no extension kind is handed the recipe table itself.
 """
@@ -23,7 +25,7 @@ from specdev_tools.graph.recipes import PARENT_VIA, RecipeError, RecipeTable, Se
 from ..trace._lock_support import ROOT
 from ._extension import (
     CRITERION, DATASTORE, DATA_PLACE, ENTRY, FIXTURE, PARKED_TABLE, SCHEMA_PLACE, TABLE,
-    add_second, datastores, edit, extension_host, graph_of, second_schema, table, table_fields,
+    all_tables, datastores, edit, extension_host, graph_of, table, table_fields,
 )
 
 TABLE_DATA = json.loads((ROOT / "tools" / "graph_recipes.json").read_text(encoding="utf-8"))
@@ -33,7 +35,6 @@ WITH_HOST_KINDS = ("16a", "16c")  # the planner and the reviewer: their packs ar
 ROLES = ("16a", "16b", "16c")  # the lead's ruling after the pack: the implementer's pack shows the kinds of a host too
 PLAN = "impl_context/ms_account_recovery_plan.json"
 TABLE_ITEM = "RESET_TOKEN_TABLE_01"  # a plan item this file adds: it realises the criterion that refines the table
-COMPONENT = "identity-service"  # what ds-identity derives from in the example
 SECOND_FIELD = "depends_on"  # a link verb of the graph that a table of the example does not use
 
 
@@ -83,131 +84,45 @@ def _everything(sections: dict[str, list[str]]) -> set[str]:
 
 
 @pytest.mark.parametrize("role", WITH_HOST_KINDS)
-def test_the_pack_shows_the_table_among_the_obligations_and_the_datastore_in_one_more_section(host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
+def test_the_pack_shows_the_table_among_the_obligations_with_the_datastore_that_holds_it(host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
+    """The table is refined, so it comes with the node that holds it (the ``parent`` hop), as a criterion with its FR; no section more."""
     sections, before = _both(host, plain, recipe_table, role)
     assert TABLE in sections[OBLIGATIONS] and TABLE not in _everything(before)
-    assert [name for name in sections[OBLIGATIONS] if name not in before[OBLIGATIONS]] == [TABLE]
-    [added] = [name for name in sections if name not in before]
-    assert sections[added] == [DATASTORE]
-    assert list(sections).index(added) == list(sections).index(OBLIGATIONS) + 1  # beside what it explains
+    assert sorted(name for name in sections[OBLIGATIONS] if name not in before[OBLIGATIONS]) == sorted([DATASTORE, TABLE])
+    assert list(sections) == list(before)  # no table links to a kind of the host, and no context kind is nested in a table
+    graph = graph_of(host)
+    held = {entry.id: (entry.container, entry.source_id) for entry in build_pack(graph, recipe_table, role, _start(graph, role)).sections[OBLIGATIONS]}
+    assert held[DATASTORE] == (True, TABLE) and held[TABLE][0] is False
     assert not {PARKED_TABLE, ENTRY} & _everything(sections)  # nothing refines the parked table; the entry is a plan node
-    assert [name for name in sections if name != added] == list(before)  # the sections of the role, in their order
     for name in before:  # every other section holds at least what it held
         assert set(before[name]) <= set(sections[name]), name
 
 
 @pytest.mark.parametrize("role", WITH_HOST_KINDS)
-def test_the_text_and_the_json_of_the_pack_name_the_section_and_say_how_the_datastore_was_reached(host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
-    sections, before = _both(host, plain, recipe_table, role)
-    [added] = [name for name in sections if name not in before]
+def test_the_text_and_the_json_of_the_pack_say_that_the_datastore_holds_the_table(host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
     start = _plain_start(role, host)
     pack = build_pack(graph_of(host), recipe_table, role, start)
-    text = render_text(pack)
-    assert [line for line in text.splitlines() if line.startswith(added)] != [] and DATASTORE in text and TABLE in text
-    assert added not in render_text(build_pack(graph_of(plain), recipe_table, role, start))
-    [row] = pack_to_dict(pack)["sections"][added]
-    assert row["id"] == DATASTORE and row["kind"] == "datastore"
-    assert "part_of" in row["via"] and TABLE in row["via"] and not row["via"].startswith(PARENT_VIA)
+    assert f"{TABLE} ({DATASTORE})" in _printed(host, recipe_table, role)
+    assert recipe_table.host_kinds.context not in render_text(pack)
+    rows = {row["id"]: row for row in pack_to_dict(pack)["sections"][OBLIGATIONS]}
+    assert rows[DATASTORE]["kind"] == "datastore" and rows[DATASTORE]["via"] == f"{PARENT_VIA}{TABLE}"
 
 
 @pytest.mark.parametrize("role", WITH_HOST_KINDS)
 def test_with_expand_the_pack_holds_the_content_of_the_table_and_of_the_datastore(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """The datastore's own content: its tables are given by id, as any nested collection of a kind (``queries.own_content``)."""
     graph = graph_of(host)
     pack = build_pack(graph, recipe_table, role, _start(graph, role), expand=True)
     content = {entry.id: entry.content for rows in pack.sections.values() for entry in rows}
     document = json.loads((host / "spec" / DATA_PLACE).read_text(encoding="utf-8"))
-    assert content[TABLE] == table(document) and content[DATASTORE] == document["datastores"][0]
+    assert content[TABLE] == table(document) and content[DATASTORE] == {**document["datastores"][0], "tables": [TABLE, PARKED_TABLE]}
 
 
 @pytest.mark.parametrize("role", WITH_HOST_KINDS)
-def test_a_table_no_criterion_refines_is_in_no_pack_and_the_section_is_empty(tmp_path: Path, host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
+def test_a_table_no_criterion_refines_is_in_no_pack_and_neither_is_its_datastore(tmp_path: Path, host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
     unrefined = extension_host(tmp_path / "unrefined", refined=False)
     start = _plain_start(role, host)
-    sections, before = _sections(unrefined, recipe_table, role, start), _sections(plain, recipe_table, role, start)
-    [added] = [name for name in sections if name not in before]
-    assert sections[added] == [] and {name: ids for name, ids in sections.items() if name != added} == before
-    assert f"{added}" in render_text(build_pack(graph_of(unrefined), recipe_table, role, start))  # the section is there, and says it holds nothing
-
-
-def _declare_clusters(schema: dict[str, Any]) -> None:
-    """A second context kind, which the datastore links to and no table does."""
-    item = copy.deepcopy(datastores(schema)["items"])
-    properties = {"cluster_id": item["properties"]["datastore_id"], "name": item["properties"]["name"], "lifecycle": item["properties"]["lifecycle"]}
-    schema["properties"]["clusters"] = {
-        "type": "array",
-        "x-node": {"kind": "cluster", "role": "context", "contract": ["name"], "id": "cluster_id"},
-        "items": {"type": "object", "additionalProperties": False, "required": ["cluster_id", "name"], "properties": properties},
-    }
-    datastores(schema)["items"]["properties"]["part_of"] = {
-        "type": "array", "items": {"$ref": "vc:core:atoms#kebabId"},
-        "x-link": {"kinds": ["cluster"], "required": False, "same_step_kinds": ["cluster"]},
-    }
-
-
-@pytest.mark.parametrize("role", WITH_HOST_KINDS)
-def test_a_context_node_only_a_context_node_links_to_is_not_shown(host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
-    """The pack's words: "the host context kinds they link to", they being the obligation kinds.  The table is part of the datastore; the datastore is part of a cluster."""
-
-    def write(document: dict[str, Any]) -> None:
-        document["clusters"] = [{"cluster_id": "cl-primary", "name": "Primary cluster"}]
-        document["datastores"][0]["part_of"] = ["cl-primary"]
-
-    edit(host, SCHEMA_PLACE, _declare_clusters)
-    edit(host, DATA_PLACE, write)
-    assert graph_of(host).by_id["cl-primary"].kind == "cluster"  # the kind is loaded and the link resolves
-    sections, before = _both(host, plain, recipe_table, role)
-    [added] = [name for name in sections if name not in before]
-    assert sections[added] == [DATASTORE] and "cl-primary" not in _everything(sections)
-
-
-def _declare_indexes(schema: dict[str, Any]) -> None:
-    """A second context kind the table links to by a second field (one that sorts before ``part_of``); an index is itself part of a datastore."""
-    item = copy.deepcopy(datastores(schema)["items"])
-    link = {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}}
-    properties = {
-        "index_id": item["properties"]["datastore_id"], "name": item["properties"]["name"], "lifecycle": item["properties"]["lifecycle"],
-        "part_of": {**link, "x-link": {"kinds": ["datastore"], "required": False, "same_step_kinds": ["datastore"]}},
-    }
-    schema["properties"]["indexes"] = {
-        "type": "array",
-        "x-node": {"kind": "index", "role": "context", "contract": ["name"], "id": "index_id"},
-        "items": {"type": "object", "additionalProperties": False, "required": ["index_id", "name"], "properties": properties},
-    }
-    table_fields(schema)[SECOND_FIELD] = {**link, "x-link": {"kinds": ["index"], "required": False, "same_step_kinds": ["index"]}}
-
-
-@pytest.mark.parametrize("role", WITH_HOST_KINDS)
-def test_a_table_that_links_by_two_fields_shows_the_context_of_both_and_nothing_further(host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
-    def write(document: dict[str, Any]) -> None:
-        archive = {**document["datastores"][0], "datastore_id": "ds-archive", "name": "Archive store"}
-        document["datastores"].append(archive)
-        document["indexes"] = [
-            {"index_id": "idx-token-hash", "name": "reset_token by token_hash", "part_of": ["ds-archive"]},
-            {"index_id": "idx-unused", "name": "No table names this index"},
-        ]
-        table(document)[SECOND_FIELD] = ["idx-token-hash"]
-
-    edit(host, SCHEMA_PLACE, _declare_indexes)
-    edit(host, DATA_PLACE, write)
-    graph = graph_of(host)
-    assert graph.by_id["idx-token-hash"].kind == "index" and graph.by_id["ds-archive"].kind == "datastore"
-    start = _start(graph, role)
-    pack = pack_to_dict(build_pack(graph, recipe_table, role, start))
-    [added] = [name for name in pack["sections"] if name not in _sections(plain, recipe_table, role, start)]
-    via = {row["id"]: row["via"] for row in pack["sections"][added]}
-    assert sorted(via) == sorted([DATASTORE, "idx-token-hash"])  # not idx-unused, and not ds-archive: only the index links to it
-    assert "part_of" in via[DATASTORE] and SECOND_FIELD in via["idx-token-hash"] and all(TABLE in way for way in via.values())
-    assert SECOND_FIELD not in via[DATASTORE] and "part_of" not in via["idx-token-hash"]  # each row names the field its own link is in
-
-
-@pytest.mark.parametrize("role", WITH_HOST_KINDS)
-def test_when_no_obligation_kind_links_to_a_context_kind_of_the_host_there_is_no_section(host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
-    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema)["part_of"].update({"x-link": {"kinds": ["component"], "required": True}}))
-    edit(host, DATA_PLACE, lambda document: [item.update(part_of=[COMPONENT]) for item in document["tables"]])
-    assert graph_of(host).decls["datastore"].host  # the host still has a context kind: no table links to it
-    sections, before = _both(host, plain, recipe_table, role)
-    assert list(sections) == list(before) and TABLE in sections[OBLIGATIONS]
-    assert DATASTORE not in _everything(sections)
+    assert _sections(unrefined, recipe_table, role, start) == _sections(plain, recipe_table, role, start)
 
 
 # --- 16b -----------------------------------------------------------------------------------------------------------------
@@ -244,22 +159,16 @@ def test_the_16b_pack_of_the_item_that_builds_the_table_shows_the_table_the_data
     pack = build_pack(graph, recipe_table, "16b", TABLE_ITEM)
     sections = {name: [entry.id for entry in rows] for name, rows in pack.sections.items()}
     assert CRITERION in sections["core criteria"]
-    assert TABLE in sections[OBLIGATIONS]
-    assert sections[recipe_table.host_kinds.context] == [DATASTORE]
+    assert sorted(sections[OBLIGATIONS]) == sorted([DATASTORE, TABLE])  # the table, with the datastore that holds it
     assert FIXTURE in sections["verifiers"]
     assert not {PARKED_TABLE, ENTRY} & _everything(sections)
-    names = list(sections)
-    assert names.index(recipe_table.host_kinds.context) == names.index(OBLIGATIONS) + 1
-    assert [name for name in names if name != recipe_table.host_kinds.context] == list(GOLDEN_16B["sections"])
+    assert list(sections) == list(GOLDEN_16B["sections"])
 
 
 def test_the_16b_pack_of_an_item_that_realises_another_criterion_holds_no_host_node(host: Path, plain: Path, recipe_table: RecipeTable) -> None:
     _plan_the_table(host)  # the item is in the plan; the pack is that of another item
     with_extension, without = (pack_to_dict(build_pack(graph_of(folder), recipe_table, "16b", GOLDEN_16B["start"])) for folder in (host, plain))
-    added = recipe_table.host_kinds.context
-    assert with_extension["sections"][added] == []
-    assert {name: rows for name, rows in with_extension["sections"].items() if name != added} == without["sections"]
-    assert not {TABLE, DATASTORE, PARKED_TABLE, ENTRY, TABLE_ITEM, CRITERION} & {row["id"] for rows in with_extension["sections"].values() for row in rows}
+    assert with_extension["sections"] == without["sections"]
 
 
 def test_the_16b_pack_of_the_plain_example_is_the_golden_with_its_twelve_sections(plain: Path, recipe_table: RecipeTable) -> None:
@@ -313,7 +222,7 @@ def _with_obligation_hops(*hops: dict[str, Any]) -> RecipeTable:
 
 
 def test_only_a_hop_that_follows_a_link_which_may_name_the_kind_admits_it(host: Path) -> None:
-    """``refines`` of a task criterion may name a table (decision 5); ``depends_on`` may not, and a hop that walks a link backwards or admits any kind is left as it is."""
+    """``refines`` of a task criterion may name a table (decision 5); ``depends_on`` may not, and a hop that walks a link backwards or admits any kind is left as it is; the ``parent`` hop takes the datastore, which holds the table."""
     added = (
         {"verb": "depends_on", "direction": "out", "kinds": ["fr"]},
         {"verb": "refines", "direction": "in", "kinds": ["task-criterion"]},
@@ -324,17 +233,21 @@ def test_only_a_hop_that_follows_a_link_which_may_name_the_kind_admits_it(host: 
     for role in ROLES:
         [before] = [section for section in changed.sections_for(role) if section.name == OBLIGATIONS]
         [after] = [section for section in widened.sections_for(role) if section.name == OBLIGATIONS]
-        assert after.kinds == before.kinds | {"table"}
+        assert after.kinds == before.kinds | {"table", "datastore"}  # the table, and the datastore that holds it
         assert len(after.hops) == len(before.hops)
-        gained = [new.kinds - old.kinds for old, new in zip(before.hops, after.hops)]
-        follows_refines_out = [old.verb == "refines" and old.direction == "out" and bool(old.kinds) for old in before.hops]
+        parent = [old.direction == "parent" and bool(old.kinds) for old in before.hops]  # the hop that brings a holder: it takes the datastore, again and again
+        gained = [new.kinds - old.kinds for old, new, up in zip(before.hops, after.hops, parent) if not up]
+        follows_refines_out = [old.verb == "refines" and old.direction == "out" and bool(old.kinds) for old, up in zip(before.hops, parent) if not up]
         assert gained == [frozenset({"table"}) if follows else frozenset() for follows in follows_refines_out]
         assert follows_refines_out.count(True) == 1 and len(before.hops) >= 1 + len(added)
-        assert [(new.verb, new.direction, new.repeat) for new in after.hops] == [(old.verb, old.direction, old.repeat) for old in before.hops]
+        assert [(new.kinds - old.kinds, new.repeat) for old, new, up in zip(before.hops, after.hops, parent) if up] == [(frozenset({"datastore"}), True)]
+        assert [(new.verb, new.direction, new.repeat or up) for new, up in zip(after.hops, parent)] == [(old.verb, old.direction, old.repeat or up) for old, up in zip(before.hops, parent)]
 
 
 def test_a_table_that_keeps_the_obligations_of_each_role_apart_gets_one_new_section_for_each_role_named(host: Path) -> None:
-    """Odd but legal: the table may give 16b an ``obligations`` section of its own, as it gives each role its ``core criteria``."""
+    """Odd but legal: the table may give 16b an ``obligations`` section of its own, as it gives each role its ``core criteria``.  The columns are context children of the table, so the host has a context section."""
+    edit(host, SCHEMA_PLACE, _columns_are_nodes)
+    edit(host, DATA_PLACE, _name_the_columns)
     data = copy.deepcopy(TABLE_DATA)
     index, section = next((index, section) for index, section in enumerate(data["sections"]) if section["name"] == OBLIGATIONS)
     data["sections"][index:index + 1] = [{**section, "roles": ["16b"]}, {**section, "roles": ["16a"]}, {**section, "roles": ["16c"]}]
@@ -373,13 +286,16 @@ def test_a_table_whose_host_kinds_entry_is_wrong_is_refused(rule: Any, said: str
 
 def test_a_host_kinds_entry_for_one_role_changes_the_packs_of_that_role_only(host: Path) -> None:
     """Next to the refusals: a section name another role uses is a legal name for the new section of this role."""
+    edit(host, SCHEMA_PLACE, _columns_are_nodes)
+    edit(host, DATA_PLACE, _name_the_columns)
     only_16c = parse_recipes({**TABLE_DATA, "host_kinds": {"roles": ["16c"], "obligations": OBLIGATIONS, "context": "needs"}})  # "needs" is a section of 16a alone
     bare = parse_recipes({key: value for key, value in TABLE_DATA.items() if key != "host_kinds"})
     start = _plain_start("16a", host)
     assert _sections(host, only_16c, "16a", start) == _sections(host, bare, "16a", start)  # the role the entry does not name: as with no entry
     start = _plain_start("16c", host)
     sections = _sections(host, only_16c, "16c", start)
-    assert sections["needs"] == [DATASTORE] and TABLE in sections[OBLIGATIONS]
+    own = _column_ids(json.loads((host / "spec" / DATA_PLACE).read_text(encoding="utf-8")), TABLE)
+    assert sorted(sections["needs"]) == sorted([*own, "chk-token-hash-length"]) and TABLE in sections[OBLIGATIONS]
 
 
 # --- the exemption of the manifest entry ---------------------------------------------------------------------------------
@@ -403,21 +319,21 @@ INDEX_CRITERION = "tc-member-id-index"
 
 
 def _columns_are_nodes(schema: dict[str, Any]) -> None:
-    """The columns of a table become nodes of a context kind ``column``; a column may hold ``checks``, nodes of a context kind ``check``, and may name a datastore."""
+    """The columns of a table become nodes of a context kind ``column``; a column may hold ``checks``, nodes of a context kind ``check``, and may name the columns it follows (``depends_on``, which orders within one kind)."""
     columns = table_fields(schema)["columns"]
     checks = {
         "type": "array",
         "x-node": {"kind": "check", "role": "context", "contract": ["rule"], "id": "check_id"},
         "items": {"type": "object", "additionalProperties": False, "required": ["check_id", "rule"], "properties": {"check_id": KEBAB, "rule": {"type": "string"}, "lifecycle": LIFECYCLE}},
     }
-    mirrored = {"type": "array", "items": KEBAB, "x-link": {"kinds": ["datastore"], "required": False, "same_step_kinds": ["datastore"]}}
+    follows = {"type": "array", "items": KEBAB, "x-link": {"kinds": ["column"], "required": False, "same_step_kinds": ["column"]}}
     columns["x-node"] = {"kind": "column", "role": "context", "contract": ["name", "type"], "id": "column_id"}
     columns["items"]["required"] = ["column_id", *columns["items"]["required"]]
-    columns["items"]["properties"].update({"column_id": KEBAB, "lifecycle": LIFECYCLE, "checks": checks, "part_of": mirrored})
+    columns["items"]["properties"].update({"column_id": KEBAB, "lifecycle": LIFECYCLE, "checks": checks, SECOND_FIELD: follows})
 
 
 def _name_the_columns(document: dict[str, Any]) -> None:
-    for one in document["tables"]:
+    for one in all_tables(document):
         for column in one["columns"]:
             column["column_id"] = f"col-{one['name'].replace('_', '-')}-{column['name'].replace('_', '-')}"
     table(document)["columns"][0]["checks"] = [{"check_id": "chk-token-hash-length", "rule": "64 hexadecimal characters"}]
@@ -489,10 +405,9 @@ def test_the_context_children_of_a_table_of_the_pack_are_in_the_extension_contex
     assert len(own) == 4 and len(parked) == 3 and graph_of(host).by_id[own[0]].kind == "column"
     rows = _rows(host, recipe_table, role)
     context = {row["id"]: row for row in rows[recipe_table.host_kinds.context]}
-    assert sorted(context) == sorted([DATASTORE, *own, "chk-token-hash-length"])
+    assert sorted(context) == sorted([*own, "chk-token-hash-length"])
     assert all(TABLE in context[column]["via"] and "child" in context[column]["via"] for column in own)
     assert own[0] in context["chk-token-hash-length"]["via"] and "child" in context["chk-token-hash-length"]["via"]
-    assert "part_of" in context[DATASTORE]["via"]  # the datastore is still there by the table's link
     assert not set(parked) & {row["id"] for found in rows.values() for row in found}
     assert not {*own, "chk-token-hash-length"} & {row["id"] for row in rows[OBLIGATIONS]}
 
@@ -512,21 +427,17 @@ def test_with_expand_the_columns_come_with_their_content(host: Path, recipe_tabl
 @pytest.mark.parametrize("role", ROLES)
 def test_what_a_column_links_to_is_not_in_the_pack(host: Path, recipe_table: RecipeTable, role: str) -> None:
     """The ruling kept: a context node reached only through a context node is not in a pack; a child is the one exception, its links are not."""
-
-    def write(document: dict[str, Any]) -> None:
-        _name_the_columns(document)
-        document["datastores"].append({**document["datastores"][0], "datastore_id": "ds-audit", "name": "Audit store"})
-        table(document)["columns"][1]["part_of"] = ["ds-audit"]
-
     edit(host, SCHEMA_PLACE, _columns_are_nodes)
-    edit(host, DATA_PLACE, write)
+    edit(host, DATA_PLACE, _name_the_columns)
+    document = json.loads((host / "spec" / DATA_PLACE).read_text(encoding="utf-8"))
+    column, followed = _column_ids(document, TABLE)[1], _column_ids(document, PARKED_TABLE)[0]
+    edit(host, DATA_PLACE, lambda document: table(document)["columns"][1].update({SECOND_FIELD: [followed]}))
     _plan_the_table(host)
     graph = graph_of(host)
-    column = _column_ids(json.loads((host / "spec" / DATA_PLACE).read_text(encoding="utf-8")), TABLE)[1]
-    assert [found.target for found in graph.outgoing[column]] == ["ds-audit"]
+    assert [found.target for found in graph.outgoing[column]] == [followed]
     rows = _rows(host, recipe_table, role)
     assert column in {row["id"] for row in rows[recipe_table.host_kinds.context]}
-    assert "ds-audit" not in {row["id"] for found in rows.values() for row in found}
+    assert followed not in {row["id"] for found in rows.values() for row in found}
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -569,59 +480,24 @@ def test_an_obligation_child_nothing_refines_is_not_in_the_pack_and_neither_is_w
 
 
 def test_a_host_whose_only_context_kinds_are_children_gets_the_section_too(host: Path, recipe_table: RecipeTable) -> None:
-    """No table links to a context kind, yet the columns are context of the table: the section exists for them."""
+    """No table links to a kind of the host, yet the columns are context of the table: the section exists for them."""
     edit(host, SCHEMA_PLACE, _columns_are_nodes)
-    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema)["part_of"].update({"x-link": {"kinds": ["component"], "required": True}}))
-    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema)["columns"]["items"]["properties"].pop("part_of"))
-
-    def write(document: dict[str, Any]) -> None:
-        _name_the_columns(document)
-        for one in document["tables"]:
-            one["part_of"] = [COMPONENT]
-
-    edit(host, DATA_PLACE, write)
+    edit(host, DATA_PLACE, _name_the_columns)
     document = json.loads((host / "spec" / DATA_PLACE).read_text(encoding="utf-8"))
     rows = _rows(host, recipe_table, "16a")
     assert sorted(row["id"] for row in rows[recipe_table.host_kinds.context]) == sorted([*_column_ids(document, TABLE), "chk-token-hash-length"])
 
 
-def test_the_sections_of_the_example_as_it_is_have_the_hops_they_had(host: Path, recipe_table: RecipeTable) -> None:
-    """No nested kind: the table of sections is what it was, hop for hop (the packs of the example are compared whole elsewhere)."""
+def test_the_sections_of_the_example_as_it_is_have_no_context_section_and_the_datastore_as_a_holder(host: Path, recipe_table: RecipeTable) -> None:
+    """No context kind below a table and no link of a table to a kind of the host: no section more; the parent hop of the obligations takes the datastore too."""
     placed = recipes.with_host_kinds(recipe_table, graph_of(host))
-    context = [section for section in placed.sections if section.name == recipe_table.host_kinds.context]
-    assert [(len(section.hops), section.hops[0].direction, sorted(section.kinds)) for section in context] == [(1, "out", ["datastore"])]
+    assert [section for section in placed.sections if section.name == recipe_table.host_kinds.context] == []
     stock = next(section for section in recipe_table.sections if section.name == OBLIGATIONS)
     widened = next(section for section in placed.sections if section.name == OBLIGATIONS and "16a" in section.roles)
-    assert [hop.kinds for hop in widened.hops if hop.direction == "parent"] == [hop.kinds for hop in stock.hops if hop.direction == "parent"]
+    assert [hop.kinds for hop in widened.hops if hop.direction == "parent"] == [hop.kinds | {"datastore"} for hop in stock.hops if hop.direction == "parent" and hop.kinds]
 
 
 # --- fix round 1, F10: a section is added for what an OBLIGATION kind links to, and for nothing else ---------------------------
-
-
-@pytest.mark.parametrize("role", WITH_HOST_KINDS)
-def test_when_only_a_context_kind_links_to_a_context_kind_there_is_no_section_not_even_an_empty_one(host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
-    """The datastore is part of a cluster; the table is part of a component of the toolkit.  No obligation kind names a host context kind."""
-
-    def write(document: dict[str, Any]) -> None:
-        document["clusters"] = [{"cluster_id": "cl-primary", "name": "Primary cluster"}]
-        document["datastores"][0]["part_of"] = ["cl-primary"]
-        for item in document["tables"]:
-            item["part_of"] = [COMPONENT]
-
-    edit(host, SCHEMA_PLACE, _declare_clusters)
-    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema)["part_of"].update({"x-link": {"kinds": ["component"], "required": True}}))
-    edit(host, DATA_PLACE, write)
-    graph = graph_of(host)
-    assert [link.target for link in graph.by_id[DATASTORE].links if link.field == "part_of"] == ["cl-primary"]  # the context link is there and resolves
-    sections, before = _both(host, plain, recipe_table, role)
-    assert list(sections) == list(before) and "extension context" not in sections
-    assert TABLE in sections[OBLIGATIONS] and not {DATASTORE, "cl-primary"} & _everything(sections)
-    # the boundary: the table names the datastore again, and the section is back with the datastore alone
-    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema).update({SECOND_FIELD: {
-        "type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["datastore"], "required": False, "same_step_kinds": ["datastore"]}}}))
-    edit(host, DATA_PLACE, lambda document: [item.update({SECOND_FIELD: [DATASTORE]}) for item in document["tables"]])
-    sections = _sections(host, recipe_table, role, _plain_start(role, host))
-    assert sections["extension context"] == [DATASTORE] and "cl-primary" not in _everything(sections)
 
 
 # --- fix round 1: the cases a mutation pass over the lines of F9 asked for -------------------------------------------------------
@@ -751,15 +627,15 @@ def test_a_refined_index_of_a_table_that_is_refined_too_is_listed_with_the_table
     graph = graph_of(host)
     assert (graph.by_id[INDEX].parent, [link.target for link in graph.outgoing[CRITERION] if link.field == "refines"]) == (TABLE, [TABLE])
     rows = _printed(host, recipe_table, role)
-    assert f"{INDEX} ({TABLE})" in rows, rows
-    assert TABLE in rows, rows  # the table is refined itself: a row of its own
-    assert INDEX not in rows
+    assert f"{INDEX} ({TABLE}, {DATASTORE})" in rows, rows
+    assert f"{TABLE} ({DATASTORE})" in rows, rows  # the table is refined itself: a row of its own, with its own holder
+    assert not [row for row in rows if row.startswith(f"{INDEX} ") and row != f"{INDEX} ({TABLE}, {DATASTORE})"]
     pack = build_pack(graph, recipe_table, role, TABLE_ITEM if role == "16b" else _start(graph, role))
     holders = {entry.id: entry.holder for rows in pack.sections.values() for entry in rows if entry.holder}
-    assert {node_id: holder for node_id, holder in holders.items() if graph.decls[graph.by_id[node_id].kind].host} == {INDEX: TABLE}
+    assert {node_id: holder for node_id, holder in holders.items() if graph.decls[graph.by_id[node_id].kind].host} == {INDEX: TABLE, TABLE: DATASTORE}
     for rows in pack.sections.values():  # a node of a kind of the toolkit names only a container of its section (DEVSPEC-343)
         containers = {entry.id for entry in rows if entry.container}
-        assert all(entry.holder in containers for entry in rows if entry.holder and entry.id != INDEX), rows
+        assert all(entry.holder in containers for entry in rows if entry.holder and not graph.decls[graph.by_id[entry.id].kind].host), rows
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -778,9 +654,10 @@ def test_an_obligation_nested_two_levels_deep_is_listed_with_both_holders_neares
     graph = graph_of(host)
     assert [(graph.by_id[node_id].kind, graph.by_id[node_id].parent) for node_id in (GUARANTEE, INDEX)] == [("guarantee", INDEX), ("index", TABLE)]
     rows = _printed(host, recipe_table, role)
-    assert f"{GUARANTEE} ({INDEX}, {TABLE})" in rows, rows
-    assert f"{PARKED_GUARANTEE} (idx-member-id, {PARKED_TABLE})" in rows, rows
-    assert TABLE in rows and INDEX not in rows and "idx-member-id" not in rows and PARKED_TABLE not in rows, rows  # only what a criterion refines is a row of its own
+    assert f"{GUARANTEE} ({INDEX}, {TABLE}, {DATASTORE})" in rows, rows
+    assert f"{PARKED_GUARANTEE} (idx-member-id, {PARKED_TABLE}, {DATASTORE})" in rows, rows
+    own = [row.split(" ")[0] for row in rows]
+    assert TABLE in own and not {INDEX, "idx-member-id", PARKED_TABLE, DATASTORE} & set(own), rows  # only what a criterion refines is a row of its own
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -793,7 +670,7 @@ def test_two_refined_indexes_of_one_table_each_name_the_table(host: Path, recipe
     _one_more_criterion(host, "tc-member-id-index", "idx-member-id")
     _one_more_criterion(host, "tc-member-mail-index", "idx-member-mail")
     rows = _printed(host, recipe_table, role)
-    assert f"idx-member-id ({PARKED_TABLE})" in rows and f"idx-member-mail ({PARKED_TABLE})" in rows, rows
+    assert f"idx-member-id ({PARKED_TABLE}, {DATASTORE})" in rows and f"idx-member-mail ({PARKED_TABLE}, {DATASTORE})" in rows, rows
 
 
 @pytest.mark.parametrize("role", ROLES)
@@ -817,17 +694,19 @@ def test_an_obligation_held_by_a_context_node_of_a_table_is_listed_with_the_node
     column, parked_column = graph.by_id["grd-token-hash-set"].parent, graph.by_id["grd-member-set"].parent
     assert (graph.by_id[column].kind, graph.decls["column"].role, graph.by_id[column].parent, graph.by_id[parked_column].parent) == ("column", "context", TABLE, PARKED_TABLE)
     rows = _printed(host, recipe_table, role)
-    assert f"grd-token-hash-set ({column}, {TABLE})" in rows, rows
-    assert f"grd-member-set ({parked_column}, {PARKED_TABLE})" in rows, rows
-    assert TABLE in rows and column not in rows and parked_column not in rows and PARKED_TABLE not in rows, rows
+    assert f"grd-token-hash-set ({column}, {TABLE}, {DATASTORE})" in rows, rows
+    assert f"grd-member-set ({parked_column}, {PARKED_TABLE}, {DATASTORE})" in rows, rows
+    own = [row.split(" ")[0] for row in rows]
+    assert TABLE in own and not {column, parked_column, PARKED_TABLE, DATASTORE} & set(own), rows
 
 
 @pytest.mark.parametrize("role", WITH_HOST_KINDS)
-def test_a_context_node_that_holds_a_refined_obligation_is_listed_as_context_as_it_was(host: Path, recipe_table: RecipeTable, role: str) -> None:
-    """The datastore holds the refined grant, so it is under obligations in brackets; the table is part of it, so it stays in the extension context."""
+def test_a_context_node_that_holds_two_refined_obligations_is_named_by_both_and_is_no_context_row(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """The datastore holds the refined grant and the refined table: each is listed with it in brackets, and there is no extension context."""
     _a_datastore_holds_grants(host)
-    assert f"{GRANT} ({DATASTORE})" in _printed(host, recipe_table, role)
-    assert _printed(host, recipe_table, role, "extension context") == [DATASTORE]
+    printed = _printed(host, recipe_table, role)
+    assert f"{GRANT} ({DATASTORE})" in printed and f"{TABLE} ({DATASTORE})" in printed, printed
+    assert recipe_table.host_kinds.context not in _sections(host, recipe_table, role, _plain_start(role, host))
 
 
 @pytest.mark.parametrize("form", ["json", "expand"])
@@ -854,14 +733,15 @@ TABLE_LINK = {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-li
 
 
 def _tables_link_to_tables(host: Path, links: dict[str, list[str]], *, audit: bool = False) -> None:
-    """Give a table the link field ``depends_on`` to tables and write *links* (table id to the tables it depends on); with *audit* a third table that a criterion refines."""
+    """Give a table the link field ``depends_on`` to tables (it orders within one kind) and write *links* (table id to the tables it depends on); the parked table moves to a second datastore; with *audit* a third table that a criterion refines."""
 
     def write(document: dict[str, Any]) -> None:
-        archive = {**document["datastores"][0], "datastore_id": "ds-archive", "name": "Archive store"}
-        document["datastores"].append(archive)
-        table(document, PARKED_TABLE)["part_of"] = ["ds-archive"]  # what the parked table links to in turn
+        identity = document["datastores"][0]
+        parked = table(document, PARKED_TABLE)
+        identity["tables"].remove(parked)
+        document["datastores"].append({**identity, "datastore_id": "ds-archive", "name": "Archive store", "tables": [parked]})  # what holds the parked table
         if audit:
-            document["tables"].append({**copy.deepcopy(table(document)), "table_id": AUDIT_TABLE, "name": "reset_audit", "verified_by": []})
+            identity["tables"].append({**copy.deepcopy(table(document)), "table_id": AUDIT_TABLE, "name": "reset_audit", "verified_by": []})
         for holder, targets in links.items():
             table(document, holder)[SECOND_FIELD] = targets
 
@@ -874,13 +754,13 @@ def _tables_link_to_tables(host: Path, links: dict[str, list[str]], *, audit: bo
 
 @pytest.mark.parametrize("role", ROLES)
 def test_a_table_that_a_table_of_the_pack_links_to_is_in_the_extension_context(host: Path, recipe_table: RecipeTable, role: str) -> None:
-    """One hop: the parked table is listed, the datastore only the parked table is part of is not."""
+    """One hop: the parked table is listed; the datastore that holds it is not (no node of the section holds it, so no brackets either)."""
     _tables_link_to_tables(host, {TABLE: [PARKED_TABLE]})
     graph = graph_of(host)
     assert [found.target for found in graph.outgoing[TABLE] if found.field == SECOND_FIELD] == [PARKED_TABLE]
-    assert [found.target for found in graph.outgoing[PARKED_TABLE] if found.field == "part_of"] == ["ds-archive"]
-    assert sorted(_printed(host, recipe_table, role, CONTEXT)) == sorted([DATASTORE, PARKED_TABLE])
-    assert PARKED_TABLE not in _printed(host, recipe_table, role)  # no criterion refines it: it is no obligation of the pack
+    assert graph.by_id[PARKED_TABLE].parent == "ds-archive"
+    assert _printed(host, recipe_table, role, CONTEXT) == [PARKED_TABLE]
+    assert PARKED_TABLE not in " ".join(_printed(host, recipe_table, role))  # no criterion refines it: it is no obligation of the pack
     pack = build_pack(graph, recipe_table, role, TABLE_ITEM if role == "16b" else _start(graph, role))
     assert "ds-archive" not in pack.node_ids
 
@@ -889,44 +769,25 @@ def test_a_table_that_a_table_of_the_pack_links_to_is_in_the_extension_context(h
 def test_a_table_two_tables_of_the_pack_link_to_is_listed_once_and_a_table_of_the_pack_is_not_listed_again(host: Path, recipe_table: RecipeTable, role: str) -> None:
     _tables_link_to_tables(host, {TABLE: [PARKED_TABLE, AUDIT_TABLE], AUDIT_TABLE: [PARKED_TABLE]}, audit=True)
     obligations, context = _printed(host, recipe_table, role), _printed(host, recipe_table, role, CONTEXT)
-    assert TABLE in obligations and AUDIT_TABLE in obligations
-    assert context.count(PARKED_TABLE) == 1, context
-    assert AUDIT_TABLE not in context, context  # it is under obligations already
-    assert sorted(context) == sorted([DATASTORE, PARKED_TABLE])
-
-
-@pytest.mark.parametrize("role", ROLES)
-def test_an_obligation_of_one_extension_that_an_obligation_of_another_links_to_is_in_the_extension_context(host: Path, recipe_table: RecipeTable, role: str) -> None:
-    """The reproduction's shape: a cache of a second extension (an obligation a criterion refines) relies on two tables of the first."""
-    relies_on = {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["table"], "required": False}}
-    cache = {"cache_id": "cache-reset-attempts", "name": "Reset attempts", "derives_from": [COMPONENT], "scope": "in", "relies_on": [TABLE, PARKED_TABLE]}
-    add_second(host, second_schema(role="obligation-system", relies_on=relies_on), cache)
-    _plan_the_table(host)
-    _one_more_criterion(host, "tc-reset-attempts-cache", "cache-reset-attempts")
-    graph = graph_of(host)
-    assert sorted(found.target for found in graph.outgoing["cache-reset-attempts"] if found.field == "relies_on") == sorted([TABLE, PARKED_TABLE])
-    obligations, context = _printed(host, recipe_table, role), _printed(host, recipe_table, role, CONTEXT)
-    assert "cache-reset-attempts" in obligations and TABLE in obligations and PARKED_TABLE not in obligations
-    assert sorted(context) == sorted([DATASTORE, PARKED_TABLE])  # the table under obligations is not listed again
+    assert f"{TABLE} ({DATASTORE})" in obligations and f"{AUDIT_TABLE} ({DATASTORE})" in obligations, obligations
+    assert context == [PARKED_TABLE], context  # once; the audit table is under obligations already
 
 
 @pytest.mark.parametrize("role", ROLES)
 def test_a_host_whose_tables_link_to_tables_only_gets_the_section_when_a_table_of_the_pack_links_to_one(host: Path, recipe_table: RecipeTable, role: str) -> None:
-    """No link of a table names a context kind, so its packs had no such section: a pack with no link between tables is what it was, and one with a link lists the table."""
+    """No link of a table names a kind of the host, so its packs had no such section: a pack with no link between tables is what it was, and one with a link lists the table."""
 
     def text() -> str:
         graph = graph_of(host)
         return render_text(build_pack(graph, recipe_table, role, TABLE_ITEM if role == "16b" else _start(graph, role)))
 
-    edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema)["part_of"].update({"x-link": {"kinds": ["component"], "required": True}}))
-    edit(host, DATA_PLACE, lambda document: [item.update(part_of=[COMPONENT]) for item in document["tables"]])
     _plan_the_table(host)
     before = text()
     assert f"\n{CONTEXT} " not in before
     edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema).update({SECOND_FIELD: copy.deepcopy(TABLE_LINK)}))
     assert graph_of(host).decls["table"].links != () and text() == before  # the field is declared and no table uses it
     edit(host, DATA_PLACE, lambda document: table(document).update({SECOND_FIELD: [PARKED_TABLE]}))
-    assert _printed(host, recipe_table, role, CONTEXT) == [PARKED_TABLE]
+    assert _printed(host, recipe_table, role, CONTEXT) == [PARKED_TABLE]  # its datastore is under obligations, another section
     assert [line for line in text().splitlines() if not line.startswith(CONTEXT)] == before.splitlines()
 
 
@@ -934,8 +795,7 @@ PACKS_BEFORE = {
     "16a": (
         "pack 16a for task-implement-password-reset-confirm (task, step 14)\n"
         "core criteria      ms-account-recovery, tc-confirm-expired-token, tc-confirm-reused-token, tc-reset-token-table\n"
-        "obligations        ac-password-reset-3 (fr-password-reset), inv-reset-token-single-use, tbl-reset-token\n"
-        "extension context  ds-identity\n"
+        "obligations        ac-password-reset-3 (fr-password-reset), inv-reset-token-single-use, tbl-reset-token (ds-identity)\n"
         "APIs and errors    api-password-reset-confirm, err-password-reset-confirm-token-expired\n"
         "lineage            con-staged-delivery, need-fewer-reset-tickets (sh-support-lead), risk-reset-link-takeover, scope-password-reset, seg-registered-member, cap-account-recovery, fr-password-reset\n"
         "assumptions        asm-member-controls-email\n"
@@ -952,8 +812,7 @@ PACKS_BEFORE = {
     "16b": (
         "pack 16b for RESET_TOKEN_TABLE_01 (plan-item, step 16a)\n"
         "core criteria      tc-reset-token-table (task-implement-password-reset-confirm, ms-account-recovery)\n"
-        "obligations        tbl-reset-token\n"
-        "extension context  ds-identity\n"
+        "obligations        tbl-reset-token (ds-identity)\n"
         "APIs and errors    none\n"
         "lineage            scope-password-reset, cap-account-recovery, fr-password-reset\n"
         "assumptions        asm-member-controls-email\n"
@@ -969,8 +828,7 @@ PACKS_BEFORE = {
     "16c": (
         "pack 16c for ms-account-recovery (roadmap-milestone, step 14)\n"
         "core criteria      milestone-account-recovery, task-implement-password-reset-confirm, tc-confirm-expired-token, tc-confirm-reused-token, tc-reset-token-table, anchor-ms-account-recovery, PWRESET_CONFIRM_EXPIRED_01, RESET_TOKEN_TABLE_01\n"
-        "obligations        ac-password-reset-3 (fr-password-reset), inv-reset-token-single-use, tbl-reset-token\n"
-        "extension context  ds-identity\n"
+        "obligations        ac-password-reset-3 (fr-password-reset), inv-reset-token-single-use, tbl-reset-token (ds-identity)\n"
         "APIs and errors    api-password-reset-confirm, err-password-reset-confirm-token-expired\n"
         "lineage            scope-password-reset, cap-account-recovery, fr-password-reset\n"
         "constraints        inv-reset-token-single-use, nfr-latency-reset-email\n"
@@ -983,7 +841,7 @@ PACKS_BEFORE = {
         "ambiguity report   none outside the pack"
     ),
 }
-"""The packs of the example with the extension (the plan item of the table added), as the tree before fix round 2 printed them: no obligation of it links to an obligation of an extension."""
+"""The packs of the example with the extension (the plan item of the table added): no obligation of it links to an obligation of an extension.  The tree before fix round 2 printed them so, but for the datastore, which holds the table now (it was an extension context row, by ``part_of``)."""
 
 
 @pytest.mark.parametrize("role", ROLES)

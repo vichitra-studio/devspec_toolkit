@@ -27,7 +27,7 @@ from unit.graph._extension import (
 from unit.lifecycle._milestone_support import cli_run
 
 from ._support import (
-    GUARD, INVARIANT, NFR, OTHER_FIXTURE, PASSING, add_fixture, binding, binding_item, commit_all, context, edit_doc, graph_of, host_with, prove, run,
+    GUARD, INVARIANT, NFR, OTHER_FIXTURE, PASSING, add_fixture, attest, binding, binding_item, commit_all, context, edit_doc, graph_of, host_with, prove, run,
 )
 
 assert FIXTURE == OTHER_FIXTURE  # the fixture the table names is the example's reused-token fixture, which verifies the invariant
@@ -267,6 +267,40 @@ def test_the_advice_for_a_toolkit_obligation_is_as_before(tmp_path: Path) -> Non
     edit_doc(host, ROADMAP, lambda roadmap: criterion(roadmap).pop(VERIFIED_BY))  # a task criterion: its own advice, unchanged
     edit_doc(plain, ROADMAP, lambda roadmap: criterion(roadmap, "tc-confirm-reused-token").pop(VERIFIED_BY))
     assert _message(host, CRITERION).split(": ", 1)[1] == _message(plain, "tc-confirm-reused-token").split(": ", 1)[1] == OLD_ADVICE
+
+
+# --- the criterion lists a verifier the refined obligation does not name (R2 #3) ------------------------------------------
+
+MANUAL_FIXTURE = "fix-reset-token-by-hand"
+
+
+def _e745(host: Path, criterion_id: str) -> list[str]:
+    """The texts of the E745 findings ``spec-check`` gives about *criterion_id*."""
+    _code, out, err = cli_run(host, "spec-check", str(host / "spec"), "--json")
+    assert out, err
+    return [error["message"] for error in json.loads(out)["errors"] if error["code"] == "E745" and error.get("node_id") == criterion_id]
+
+
+def test_a_criterion_whose_verifier_the_table_does_not_name_is_told_that_and_not_that_the_table_has_no_verifier(tmp_path: Path) -> None:
+    """The table names a verifier; the criterion lists only an attested manual fixture the table does not name.
+
+    The criterion is not proven (the predicate of E745 says the fixture cannot prove the table).  The cause is that the
+    criterion lists a verifier the table does not name, the cause E745 gives for the same pair: E348 says that, with
+    the same way out, and never that the table "has no verifier".
+    """
+    host = _host(tmp_path)
+    add_fixture(host, fixture_id=MANUAL_FIXTURE, verifies=["api-password-reset-confirm"], mode="manual")
+    edit_doc(host, ROADMAP, lambda roadmap: criterion(roadmap).update(verified_by=[MANUAL_FIXTURE]))
+    attest(host, MANUAL_FIXTURE)
+    assert prove(host, CRITERION).status == NO_VERIFIER
+    assert _errors(host, CRITERION) == [("E348", "NO_VERIFIER", CRITERION, "step:14")]
+    message = _message(host, CRITERION)
+    assert "has no verifier" not in message, message
+    assert message == (
+        f"task criterion {CRITERION} refines {TABLE} but none of its verifiers ({MANUAL_FIXTURE}) is named in verified_by of {TABLE}; "
+        f"list in verified_by of {CRITERION} a verifier that {TABLE} names ({FIXTURE}), or add a verifier of {CRITERION} to verified_by of {TABLE}"
+    )
+    assert _e745(host, CRITERION) == [message]
 
 
 # --- nothing else of the worked example moves ----------------------------------------------------------------------------

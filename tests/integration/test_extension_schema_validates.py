@@ -23,6 +23,7 @@ import re
 import shlex
 import shutil
 from collections import Counter
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from integration._step_gate_support import (
     NESTED_SPEC, apply_delta, attest, commit_all, nested_step_gate_host, run_split, start_branch, step_gate_host,
 )
 from specdev_tools.core.registry import get_shared_registry
+from unit.graph._extension import TABLES_POINTER
 from unit.graph._synth import git
 from unit.trace._lock_support import EXAMPLE_HOST, ROOT
 
@@ -102,15 +104,27 @@ def _links_of_the_data_file(*, to_kind_named_in: str | None = None) -> int:
     """
     schema = json.loads((EXTENSION / FOLDER / SCHEMA_NAME).read_text(encoding="utf-8"))
     data = json.loads((EXTENSION / FOLDER / DATA_NAME).read_text(encoding="utf-8"))
-    held = accepting = 0
-    for collection, declared in schema["properties"].items():
-        if "x-node" not in declared:
-            continue
-        links = {name: field["x-link"] for name, field in declared["items"]["properties"].items() if "x-link" in field}
-        accepting += sum(1 for link in links.values() if to_kind_named_in in link["kinds"])
-        for item in data[collection]:
-            held += sum(len(item[name]) if isinstance(item[name], list) else 1 for name in links if name in item)
-    return held if to_kind_named_in is None else accepting
+    def collections(properties: dict[str, Any]) -> Iterator[tuple[str, dict[str, Any], dict[str, Any]]]:
+        """Each node collection (name, item properties, its x-links) of *properties*, and those nested in its item."""
+        for collection, declared in properties.items():
+            if "x-node" in declared:
+                fields = declared["items"]["properties"]
+                yield collection, fields, {name: field["x-link"] for name, field in fields.items() if "x-link" in field}
+
+    def accepting(properties: dict[str, Any]) -> int:  # once per field of the schema, however many items hold it
+        return sum(
+            sum(1 for link in links.values() if to_kind_named_in in link["kinds"]) + accepting(fields)
+            for _collection, fields, links in collections(properties)
+        )
+
+    def held(properties: dict[str, Any], document: dict[str, Any]) -> int:  # a node collection may sit in the item of another (nesting)
+        return sum(
+            sum(len(item[name]) if isinstance(item[name], list) else 1 for name in links if name in item) + held(fields, item)
+            for collection, fields, links in collections(properties)
+            for item in document.get(collection, ())
+        )
+
+    return held(schema["properties"], data) if to_kind_named_in is None else accepting(schema["properties"])
 
 
 def _but_for_the_ways(text: str) -> str:
@@ -301,9 +315,6 @@ def test_the_extension_does_not_block_step_13(capsys: pytest.CaptureFixture[str]
 
 # --- each row of the findings table is the one difference -----------------------------------------------------------
 
-NOT_FOUND = [f"schema_not_found uri={URI}", f"{SCHEMA_PLACE} in the spec folder"]
-ONE_NOT_FOUND = [("E520", [DATA_PLACE, *NOT_FOUND])]
-"""The E520 of a data file whose schema file is missing, said once: canonical integrity does not say it again (DEVSPEC-245 fix round 2, C2 and C3)."""
 NOT_BUILT = f"Until it is corrected, its data file {DATA_PLACE} is not checked and the graph of this spec is not built"
 """The end of the one finding of a refused schema file (DEVSPEC-245 fix round 2, C2): no line names the data file as a finding of its own."""
 DRAFT_07 = "http://json-schema.org/draft-07/schema#"
@@ -327,11 +338,12 @@ def _dialect(value: Any) -> Any:
 CASES: dict[str, tuple[tuple[str, ...], Any, bool, list[tuple[str, list[str]]]]] = {
     # name: (deltas, an edit of the files, the entry is declared, the findings added: (code, words))
     "the data file breaks its schema": (
-        ("data_breaks_schema",), None, True, [("E520", [f"{DATA_PLACE}:tables/0/columns", "'x' is not of type 'array'"])],
+        ("data_breaks_schema",), None, True, [("E520", [f"{DATA_PLACE}:datastores/0/tables/0/columns", "'x' is not of type 'array'"])],
     ),
     "the entry has no schema file": (
         (), _remove(SCHEMA_PLACE), True,
-        [("E520", [MANIFEST, "Extension 'ext-01-database' has no schema", f"expected {SCHEMA_PLACE}"]), *ONE_NOT_FOUND],
+        # one cause, one finding: the entry's speaks for the data file, which no schema can judge yet (B_RFIX_B, the lead's ruling)
+        [("E520", [MANIFEST, "Extension 'ext-01-database' has no schema", f"expected {SCHEMA_PLACE}"])],
     ),
     "the entry has no data file": (
         (), _remove(DATA_PLACE), True,
@@ -348,7 +360,7 @@ CASES: dict[str, tuple[tuple[str, ...], Any, bool, list[tuple[str, list[str]]]]]
     ),
     "the schema is not a JSON Schema": (
         ("schema_not_json_schema",), None, True,
-        [("E520", [f"Extension schema {SCHEMA_PLACE} is not a valid JSON Schema", "'arrray'", "/properties/tables/type", NOT_BUILT])],
+        [("E520", [f"Extension schema {SCHEMA_PLACE} is not a valid JSON Schema", "'arrray'", f"{TABLES_POINTER}/type", NOT_BUILT])],
     ),
     "the schema has an $id that is not its file name's": (
         ("schema_wrong_id",), None, True,
@@ -419,7 +431,7 @@ def test_a_negative_case_adds_the_findings_of_its_row_and_nothing_else(
     orphans = _links_of_the_data_file() if edit is not None else 0
     nodes_gone = [("E700", REFINING_CRITERION, "step:14"), *[("E762", None, "merge-check")] * orphans]
     assert sorted(map(_key, followed), key=str) == (sorted(nodes_gone, key=str) if case in KINDS_NOT_LOADED else []), followed
-    assert all("tbl-" in finding["message"] or "ds-" in finding["message"] for finding in followed), _texts(followed)
+    assert all(any(prefix in finding["message"] for prefix in ("tbl-", "ds-", "ret-")) for finding in followed), _texts(followed)
     assert {(finding["code"], finding.get("owner")) for finding in added} == {(code, STEP_13) for code, _words in expected}, added
     assert len(added) == len(expected), _texts(added)
     assert [text for text in _texts(added) if "../" in text] == []  # no path of a finding climbs out of the spec folder
@@ -438,7 +450,7 @@ def test_a_finding_of_the_extension_blocks_step_13_as_its_own(capsys: pytest.Cap
     gate = _report(capsys, host, "--step", "13")["step_gate"]
     assert (code, gate["result"]) == (1, "blocked")
     assert [_key(finding) for finding in gate["blocking"]] == [("E520", None, STEP_13)]
-    assert "tables/0/columns: 'x' is not of type 'array'" in gate["blocking"][0]["message"]
+    assert "datastores/0/tables/0/columns: 'x' is not of type 'array'" in gate["blocking"][0]["message"]
     gate = _report(capsys, host, "--step", "12")["step_gate"]
     assert [finding for finding in gate["blocking"] if finding.get("owner") == STEP_13] == []  # a later step's: not step 12's block
 
@@ -585,15 +597,15 @@ def test_a_committed_extension_is_clean_and_data_broken_in_the_head_is_new_then_
 
     apply_delta(host, "data_breaks_schema", folder=DELTAS)  # broken in the head only
     own = _gate(capsys, host, "13")
-    assert own["result"] == "blocked" and _has_each(_texts(_of_step_13(own["blocking"])), "tables/0/columns"), own["blocking"]
+    assert own["result"] == "blocked" and _has_each(_texts(_of_step_13(own["blocking"])), "datastores/0/tables/0/columns"), own["blocking"]
     later = _gate(capsys, host, "14")
-    assert _has_each(_texts(_of_step_13(later["blocking"])), "tables/0/columns"), later["blocking"]  # new upstream
+    assert _has_each(_texts(_of_step_13(later["blocking"])), "datastores/0/tables/0/columns"), later["blocking"]  # new upstream
     assert _of_step_13(later["upstream_debt"]) == []
 
     commit_all(host, "the broken data file")  # now the baseline has it too
     later = _gate(capsys, host, "14")
     assert _of_step_13(later["blocking"]) == [], later["blocking"]
-    assert _has_each(_texts(_of_step_13(later["upstream_debt"])), "tables/0/columns"), later["upstream_debt"]
+    assert _has_each(_texts(_of_step_13(later["upstream_debt"])), "datastores/0/tables/0/columns"), later["upstream_debt"]
     assert _gate(capsys, host, "13")["result"] == "blocked"  # its own step never takes it as debt
 
 
@@ -662,7 +674,7 @@ def test_an_extension_added_on_a_branch_passes_the_merge_gate_as_a_branch_withou
     added = _added(merge(host)["errors"], control_report["errors"])
     # piece B: the table is a node and its columns are part of what it says, so the link that refines it is suspect too
     assert sorted(map(_key, added), key=str) == [("E520", None, STEP_13), ("E763", REFINING_CRITERION, "merge-check")], added
-    assert "tables/0/columns" in next(finding["message"] for finding in added if finding["code"] == "E520")
+    assert "datastores/0/tables/0/columns" in next(finding["message"] for finding in added if finding["code"] == "E520")
     attest(host)
     commit_all(host, "the link is read again and accepted")
     assert [(finding["code"], finding.get("owner")) for finding in _added(merge(host)["errors"], control_report["errors"])] == [("E520", STEP_13)]
@@ -1117,7 +1129,7 @@ def test_a_spec_folder_called_extensions_holds_an_extension_as_any_spec_folder_d
     code, broken = _named_report(capsys, host, NAMED, "--step", "13", spec_root=spec_root)
     assert (code, broken["step_gate"]["result"]) == (1, "blocked")
     assert [_key(finding) for finding in broken["step_gate"]["blocking"]] == [("E520", None, STEP_13)]
-    assert "tables/0/columns: 'x' is not of type 'array'" in broken["step_gate"]["blocking"][0]["message"]
+    assert "datastores/0/tables/0/columns: 'x' is not of type 'array'" in broken["step_gate"]["blocking"][0]["message"]
 
 
 def test_in_a_spec_folder_called_extensions_validate_answers_on_the_schema_file_as_in_any_spec_folder(
@@ -1202,7 +1214,7 @@ def test_in_a_spec_folder_called_extensions_an_item_of_the_data_file_is_written_
     host = _named_host(tmp_path / "host", NAMED, extension=True)
     code, out, err = run_split(capsys, "json", "patch", "--id", "tbl-reset-token", ".name", '"reset_tokens"', *_named_flags(host, NAMED))
     assert code == 0, out + err
-    assert json.loads((host / NAMED / "extensions" / DATA_NAME).read_text(encoding="utf-8"))["tables"][0]["name"] == "reset_tokens"
+    assert json.loads((host / NAMED / "extensions" / DATA_NAME).read_text(encoding="utf-8"))["datastores"][0]["tables"][0]["name"] == "reset_tokens"
 
 
 ZERO_CHANGE_COMMANDS = [
@@ -1322,7 +1334,7 @@ def test_validate_judges_the_data_file_reached_through_a_link_to_the_extensions_
     host = _extension_host(tmp_path / "host", "data_breaks_schema")
     (tmp_path / "to_the_folder").symlink_to(host / FOLDER, target_is_directory=True)
     plain = _validated(capsys, host, host / FOLDER / DATA_NAME)
-    assert plain[0] == 1 and [text for _code, _owner, text in plain[1] if "tables/0/columns: 'x' is not of type 'array'" in text] != [], plain
+    assert plain[0] == 1 and [text for _code, _owner, text in plain[1] if "datastores/0/tables/0/columns: 'x' is not of type 'array'" in text] != [], plain
     assert not any("move this file" in text for _code, _owner, text in plain[1])
     assert _validated(capsys, host, tmp_path / "to_the_folder" / DATA_NAME) == plain
 

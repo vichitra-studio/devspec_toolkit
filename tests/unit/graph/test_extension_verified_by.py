@@ -27,7 +27,7 @@ from specdev_tools.validation.graph_checks.verifiers import check_verifier_rules
 from ..trace._lock_support import ROOT, lock_for
 from ._extension import (
     CRITERION, DATA_PLACE, DATASTORE, ENTRY, FIXTURE, PARKED_TABLE, ROADMAP, SCHEMA_PLACE, STEP_13, TABLE, criterion, edit, extension_host, graph_of,
-    spec_of, table, table_fields,
+    lines, refusal, spec_of, table, table_fields,
 )
 
 VERIFIED_BY = "verified_by"
@@ -155,6 +155,29 @@ def test_the_advice_for_an_obligation_that_lists_no_verifier_names_its_verified_
     assert _advice(_e745(host)[(CRITERION, f"refines->{TABLE}")]) == advice
 
 
+FR = "fr-password-reset"
+
+
+def test_the_advice_never_names_a_node_that_is_no_verifier_as_one_to_list(host: Path) -> None:
+    """R3 #1: the table names an FR in ``verified_by`` (E701 for the link): E745 must not send the author to list the FR in ``verified_by`` of the criterion, which refuses it.
+
+    Design 4.3: an obligation kind names what proves it with ``verified_by`` to a fixture or a CI job, and a task
+    criterion's ``verified_by`` names its verifier; an FR is neither.  The way out left is the other one: name a
+    verifier of the criterion in ``verified_by`` of the table.
+    """
+    _verify_criterion_by(host, OTHER_FIXTURE)
+    _verify_table_by(host, FR)
+    message = _e745(host)[(CRITERION, f"refines->{TABLE}")]
+    assert FR not in message, message
+    assert message == (
+        f"task criterion {CRITERION} refines {TABLE} but none of its verifiers ({OTHER_FIXTURE}) is named in verified_by of {TABLE}; "
+        f"add a verifier of {CRITERION} to verified_by of {TABLE}"
+    )
+    _verify_table_by(host, FR, FIXTURE)  # beside a fixture: the fixture is the one to list
+    message = _e745(host)[(CRITERION, f"refines->{TABLE}")]
+    assert FR not in message and f"a verifier that {TABLE} names ({FIXTURE}), or " in message, message
+
+
 def test_the_advice_for_a_kind_that_declares_no_verified_by_names_the_schema_of_the_extension(host: Path) -> None:
     edit(host, SCHEMA_PLACE, lambda schema: table_fields(schema).pop(VERIFIED_BY))
     edit(host, DATA_PLACE, lambda document: table(document).pop(VERIFIED_BY))
@@ -226,13 +249,18 @@ def test_verified_by_to_a_kind_the_field_does_not_accept_is_e701(host: Path, tar
     assert _resolved(host) == [("E701", TABLE, STEP_13, f"{VERIFIED_BY}->{target}")]
 
 
-def test_verified_by_to_a_later_step_is_e702(host: Path) -> None:
+def test_verified_by_to_a_kind_of_a_later_step_is_refused_in_the_schema(host: Path) -> None:
+    """A verified_by names a verifier (design 4.3: a fixture, step 08, or a CI job, step 12), so it never reaches a later step.
+
+    The schema that would let it name a task criterion is refused, with one line on that field (R3 #1); E702 itself is
+    reached through another link (``test_host_kinds.py``, ``derives_from`` to a later step).
+    """
     _accept(host, ["fixture", "job", "task-criterion"])
     _verify_table_by(host, FIXTURE, "tc-confirm-expired-token")
-    graph = graph_of(host)
-    errors = resolve_graph(graph)
-    assert [(error.code, error.node_id, error.owner, error.target) for error in errors] == [("E702", TABLE, STEP_13, f"{VERIFIED_BY}->tc-confirm-expired-token")]
-    assert "later step" in errors[0].message
+    assert lines(refusal(host)) == [
+        f"{SCHEMA_PLACE} /properties/datastores/items/properties/tables/items/properties/verified_by: the x-link verified_by names the kind 'task-criterion', "
+        "which is no verifier: verified_by names what proves the item, and the kinds that prove are the verifiers fixture and job"
+    ]
 
 
 def test_verified_by_of_both_verifier_kinds_resolves(host: Path) -> None:

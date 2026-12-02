@@ -14,35 +14,31 @@
       ],
       "relies_on": [
         "tp-mailrelay"
+      ],
+      "delivery_rules": [
+        {
+          "rule_id": "dr-one-link-per-request",
+          "statement": "Each reset request sends exactly one mail, and that mail carries exactly one reset link.",
+          "derives_from": [
+            "fr-password-reset-request"
+          ],
+          "token_policy": "pol-reset-token-validity"
+        },
+        {
+          "rule_id": "dr-link-lifetime-stated",
+          "statement": "The mail states how long the link works, and the stated time equals the lifetime of the token.",
+          "derives_from": [
+            "fr-password-reset-request"
+          ],
+          "token_policy": "pol-reset-token-validity"
+        }
       ]
     }
   ],
-  "delivery_rules": [
+  "templates": [
     {
-      "rule_id": "dr-one-link-per-request",
-      "statement": "Each reset request sends exactly one mail, and that mail carries exactly one reset link.",
-      "derives_from": [
-        "fr-password-reset-request"
-      ],
-      "part_of": [
-        "chan-reset-mail"
-      ],
-      "relies_on": [
-        "pol-reset-token-validity"
-      ]
-    },
-    {
-      "rule_id": "dr-link-lifetime-stated",
-      "statement": "The mail states how long the link works, and the stated time equals the lifetime of the token.",
-      "derives_from": [
-        "fr-password-reset-request"
-      ],
-      "part_of": [
-        "chan-reset-mail"
-      ],
-      "relies_on": [
-        "pol-reset-token-validity"
-      ]
+      "name": "password-reset-link",
+      "subject": "Reset your password"
     }
   ],
   "content_checks": [

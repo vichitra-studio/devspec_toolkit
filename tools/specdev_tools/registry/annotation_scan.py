@@ -262,7 +262,7 @@ class HostWalk:
 
         ref = node.get("$ref")
         if isinstance(ref, str):
-            hit = self.refs.resolve(ref, uri)
+            hit = self.refs.resolve(ref, uri, node)  # the holder gives the base its nested "$id" sets
             if hit is not None:
                 self._visit(hit[0], hit[1], rel, scope, fname)
         for key in _BRANCH_KEYS:

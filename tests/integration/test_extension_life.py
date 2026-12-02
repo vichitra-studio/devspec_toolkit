@@ -34,7 +34,7 @@ import pytest
 from integration._extension_life import (
     DRAFTS, FINAL, FIXTURE, PERSON, REPO, Done, Expectations, Key, Session, Stages, Subject,
     attested, blocked, blocking, broken, clone, commit, data_place, difference, edit, errors, example_host, gate, having, held, key, keys,
-    lock_entries, lock_of, merge_checks, merge_errors, newly_suspect, not_blocking, pack, read, refusal, release_lines, roots_of,
+    lock_entries, lock_of, merge_checks, merge_errors, newly_suspect, not_blocking, pack, read, refusal, release_lines,
     schema_place, specdev, start_host, stem_of, suspect_total, suspects, words, write,
 )
 from unit.graph._synth import git
@@ -63,7 +63,6 @@ RULE_ONE, RULE_LIFETIME, RULE_PLACEMENT = "dr-one-link-per-request", "dr-link-li
 OPEN_ITEM = "amb-mail-retry-budget"
 
 FR, FR_REQUEST, NFR = "fr-password-reset", "fr-password-reset-request", "nfr-latency-reset-email"
-SECRET = "secret-reset-token-signing-key"
 FIX_EXPIRED, FIX_REUSED, JOB = "fix-password-reset-expired-token", "fix-password-reset-reused-token", "job-contract-tests"
 
 TC_VALIDITY, TC_SINGLE_LINK, TC_EXPIRED = "tc-token-validity-conditions", "tc-reset-mail-single-link", "tc-expired-token-clause"
@@ -83,7 +82,8 @@ NEW_STATEMENT = (
     "The system shall email a single-use reset link to the address of a registered member who requests a password reset, "
     "and shall send no more than one mail for each request."
 )
-NEW_SECRET_NAME = "RESET_TOKEN_HMAC_KEY"
+THIRD_PARTY = "tp-mailrelay"
+NEW_PIN = "api-v4"
 NEW_ON_VIOLATION = "HTTP 410 with error token-expired; the stored password hash is not written"
 DECISION = "The 60 seconds run from the request; a retry does not restart the clock."
 TAG_PATTERN = "^v[0-9]+[.][0-9]+[.][0-9]+$"
@@ -92,32 +92,45 @@ EXTENSION_NODES = (
     ENTRY_1, ENTRY_2, KEY, POLICY, CL_EXPIRES, CL_REDEEMED_OLD, CL_REDEEMED, CL_SIGNATURE, CL_BOUND, CHANNEL, RULE_ONE, RULE_LIFETIME, RULE_PLACEMENT, OPEN_ITEM,
 )
 
-NOT_JUDGED: tuple[Key, ...] = (("E740", NFR, "step:14"),)
-"""A finding of the start host that the texts do not settle for this life, left out of every comparison: whether ``justified_by`` of
-an entry is a use of the NFR it names (design 5.2 says a stored link from below is a use; the verb table gives ``justified_by`` no
-part in use or built)."""
 NOT_JUDGED_WARNINGS: tuple[str, ...] = ()
 """No warning is left out.  W130 (a canonical reference with no version) was, while prompt 13 prescribed ``{id, kind}`` for
 ``governance_label_ref``; the prompt now prescribes ``{id, kind, version}``, the fixture follows it, and a W130 of step 13 is a finding."""
 
-VERBS = ("derives_from", "part_of", "relies_on", "constrains", "verified_by")
+VERBS = ("derives_from", "relies_on", "constrains", "verified_by")
+"""The link fields of the two schemas: ``relies_on`` names a third party only, and an item held by another is nested in it (design 4.4)."""
+PLAIN_FIELDS = ("signing_secret", "signing_key", "token_policy")
+"""The fields that name a node of the extensions without being a link (no ``x-link``): data, never a lock entry."""
+SECTIONS = ("key_material", "policies", "channels")
+"""The top-level sections of the two data files that hold nodes."""
+NESTED_LISTS = ("clauses", "delivery_rules")
+"""The lists of nested items: the clauses of a policy, the delivery rules of a channel."""
 ITEM_ID = {"key_material": "key_id", "policies": "policy_id", "clauses": "clause_id", "channels": "channel_id", "delivery_rules": "rule_id"}
 
 
-def links_of(item: Mapping[str, Any], id_field: str) -> list[tuple[str, str, str]]:
+def items_of(document: Mapping[str, Any]) -> Iterable[dict[str, Any]]:
+    """Every item of a data file that is a node, nested ones after their parent."""
+    def walk(items: Iterable[Mapping[str, Any]]) -> Iterable[dict[str, Any]]:
+        for item in items:
+            yield dict(item)
+            for nested in NESTED_LISTS:
+                yield from walk(item.get(nested, []))
+
+    for section in SECTIONS:
+        yield from walk(document.get(section, []))
+
+
+def id_of(item: Mapping[str, Any]) -> str:
+    return next(item[name] for name in ITEM_ID.values() if name in item)
+
+
+def links_of(item: Mapping[str, Any]) -> list[tuple[str, str, str]]:
     """The links one item of a data file states, as ``(holder, field, target)``."""
-    return [(item[id_field], verb, target) for verb in VERBS for target in item.get(verb, [])]
+    return [(id_of(item), verb, target) for verb in VERBS for target in item.get(verb, [])]
 
 
 def links_in(document: Mapping[str, Any]) -> list[tuple[str, str, str]]:
     """Every link a data file (or a draft of one) states: one lock entry is owed for each."""
-    found: list[tuple[str, str, str]] = []
-    for section in ("key_material", "policies", "channels", "delivery_rules"):
-        for item in document.get(section, []):
-            found += links_of(item, ITEM_ID[section])
-            for clause in item.get("clauses", []):
-                found += links_of(clause, "clause_id")
-    return found
+    return [link for item in items_of(document) for link in links_of(item)]
 
 
 def criterion(criterion_id: str, **replace: Any) -> str:
@@ -126,24 +139,16 @@ def criterion(criterion_id: str, **replace: Any) -> str:
     return json.dumps({**found, **replace})
 
 
-def final_item(file: str, section: str, item_id: str) -> dict[str, Any]:
+def final_item(file: str, item_id: str) -> dict[str, Any]:
     """An item of a final data file of the fixture, wherever it is nested."""
-    def walk(items: Iterable[Mapping[str, Any]]) -> Iterable[dict[str, Any]]:
-        for item in items:
-            yield dict(item)
-            yield from walk(item.get("clauses", []))
-
-    return next(item for item in walk(read(FINAL / file)[section]) if item_id in (item.get(name) for name in ITEM_ID.values()))
+    found = item_in(read(FINAL / file), item_id)
+    assert found is not None, item_id
+    return found
 
 
 def item_in(document: Mapping[str, Any], item_id: str) -> dict[str, Any] | None:
-    """The item *item_id* of a data file read from a host, or ``None``."""
-    for section in ("key_material", "policies", "channels", "delivery_rules"):
-        for item in document.get(section, []):
-            for found in (item, *item.get("clauses", [])):
-                if item_id in (found.get(name) for name in ITEM_ID.values()):
-                    return dict(found)
-    return None
+    """The item *item_id* of a data file read from a host, wherever it is nested, or ``None``."""
+    return next((item for item in items_of(document) if id_of(item) == item_id), None)
 
 
 def task_criteria(host: Path) -> dict[str, dict[str, Any]]:
@@ -179,7 +184,7 @@ def _baseline(stages: Stages) -> Session:
         s("status", "status", "--json")
         s("pack_16a", "trace", "--recipe", "16a", TASK)
         s("edit_fr", "json", "patch", "--id", FR_REQUEST, ".statement", json.dumps(NEW_STATEMENT), "--dry-run")
-        s("edit_secret", "json", "patch", "--id", SECRET, ".name", json.dumps(NEW_SECRET_NAME), "--dry-run")
+        s("edit_third_party", "json", "patch", "--id", THIRD_PARTY, ".pin", json.dumps(NEW_PIN), "--dry-run")
         return s
 
     return stages.get("baseline", build)
@@ -217,7 +222,7 @@ def _stage1(stages: Stages) -> Session:
         s("create_1", "step", "create", "13", ENTRY_1, "--from", str(DRAFT_1))
         s.notes["data_1"] = read(spec / D1) if (spec / D1).exists() else None
         first = read(FINAL / Path(S2).name)  # schema 2 as it was first written: the rule kind declares no verified_by
-        del first["properties"]["delivery_rules"]["items"]["properties"]["verified_by"]
+        del first["properties"]["channels"]["items"]["properties"]["delivery_rules"]["items"]["properties"]["verified_by"]
         write(spec / S2, first)
         s("create_2_dry", "step", "create", "13", ENTRY_2, "--from", str(DRAFT_2), "--dry-run")
         s("create_2", "step", "create", "13", ENTRY_2, "--from", str(DRAFT_2))
@@ -229,7 +234,7 @@ def _stage1(stages: Stages) -> Session:
         s("ready14", "step", "ready", "14", "--json")
         s("status", "status", "--json")
         s("backlog", "upstream-backlog", "spec", "--json", roots=REPO)
-        s("nodes", "node", "show", POLICY, CL_REDEEMED_OLD, "--json")
+        s("nodes", "node", "show", POLICY, CL_REDEEMED_OLD, CHANNEL, "--json")
         s("candidates", "node", "candidates", "--kind", "task-criterion", "--field", "refines", "--json")
         s.notes["lock"] = lock_of(s.host)
         commit(s.host, "stage 1: two extensions declared, schema and data files written")
@@ -272,18 +277,17 @@ def _stage3(stages: Stages) -> Session:
         s = Session(stages.copy(_stage2(stages).host, "stage3"))
         spec = s.host / "spec"
         s("patch_key", "json", "patch", "--id", KEY, ".rotation_days", "60")
-        s("gate13_suspects", "spec-check", "spec", "--step", "13", "--json")
         s("stale_after_key", "stale", "--json")
-        s("attest_14_first", "attest", "--step", "14", "--yes", "--json")
-        s("attest_13", "attest", "--step", "13", "--yes", "--json")
+        s("patch_channel", "json", "patch", "--id", CHANNEL, ".retry_limit", "5")
+        s("gate13_suspects", "spec-check", "spec", "--step", "13", "--json")
+        s("stale_after_channel", "stale", "--json")
         s("attest_14", "attest", "--step", "14", "--yes", "--json")
         s("stale_clean", "stale", "--json")
         s("patch_clause", "json", "patch", "--id", CL_EXPIRES, ".on_violation", json.dumps(NEW_ON_VIOLATION))
         s("attest_tc_expired", "attest", TC_EXPIRED, "--yes", "--json")
         s("policy_second_verifier", "json", "insert", "--id", POLICY, ".verified_by", json.dumps(FIX_REUSED))
-        s("attest_13_b", "attest", "--step", "13", "--yes", "--json")
         s("attest_14_b", "attest", "--step", "14", "--yes", "--json")
-        s("insert_nested", "json", "insert", "--id", POLICY, ".clauses", json.dumps(final_item(Path(D1).name, "policies", CL_BOUND)))
+        s("insert_nested", "json", "insert", "--id", POLICY, ".clauses", json.dumps(final_item(Path(D1).name, CL_BOUND)))
         s("delete_clause", "json", "delete", "--id", CL_SIGNATURE)
         s("rename", "node", "rename", CL_REDEEMED_OLD, CL_REDEEMED)
         s.notes["renamed_clause"] = item_in(read(spec / D1), CL_REDEEMED)
@@ -291,11 +295,10 @@ def _stage3(stages: Stages) -> Session:
         s.notes["lock_after_rename"] = lock_of(s.host)
         s("rename_entry", "node", "rename", ENTRY_2, "ext-02-reset-mailing")
         s.notes["entries_after_refused_rename"] = [entry["extension_id"] for entry in read(spec / MANIFEST)["extensions"]]
-        s("insert_top", "json", "insert", f"spec/{D2}", ".delivery_rules", json.dumps(final_item(Path(D2).name, "delivery_rules", RULE_PLACEMENT)), roots=REPO)
+        s("insert_rule", "json", "insert", "--id", CHANNEL, ".delivery_rules", json.dumps(final_item(Path(D2).name, RULE_PLACEMENT)))
         s("gate13_new_item", "spec-check", "spec", "--step", "13", "--json")
-        s("attest_new_item", "attest", RULE_PLACEMENT, "--yes", "--json")
         s("insert_step_form", "json", "insert", "--step", "13", ".delivery_rules", '{"rule_id": "dr-probe"}')
-        s.notes["rules_after_refused_insert"] = [rule["rule_id"] for rule in read(spec / D2)["delivery_rules"]]
+        s.notes["rules_after_refused_insert"] = [rule["rule_id"] for rule in read(spec / D2)["channels"][0]["delivery_rules"]]
         s("attest_13_c", "attest", "--step", "13", "--yes", "--json")
         s("attest_14_c", "attest", "--step", "14", "--yes", "--json")
         s("stale_end", "stale", "--json")
@@ -308,7 +311,7 @@ def _stage3(stages: Stages) -> Session:
 
 
 def _stage4(stages: Stages) -> Session:
-    """Two upstream edits (an FR of step 04, a secret of step 02a), what each makes suspect and what ``attest`` accepts."""
+    """Two upstream edits (an FR of step 04, the third party the channel relies on), what each makes suspect and what ``attest`` accepts."""
     def build() -> Session:
         s = Session(stages.copy(_stage3(stages).host, "stage4"))
         s("edit_fr", "json", "patch", "--id", FR_REQUEST, ".statement", json.dumps(NEW_STATEMENT))
@@ -320,8 +323,11 @@ def _stage4(stages: Stages) -> Session:
         s("attest_criterion_early", "attest", TC_SINGLE_LINK, "--yes", "--json")
         s("attest_13", "attest", "--step", "13", "--yes", "--json")
         s("attest_14", "attest", "--step", "14", "--yes", "--json")
-        s("edit_secret", "json", "patch", "--id", SECRET, ".name", json.dumps(NEW_SECRET_NAME))
-        s("stale_secret", "stale", "--json")
+        s("edit_third_party", "json", "patch", "--id", THIRD_PARTY, ".pin", json.dumps(NEW_PIN))
+        s("stale_third_party", "stale", "--json")
+        for step in sorted(suspects(s["stale_third_party"])):  # the start host's own links to the third party first, upward
+            if step not in ("13", "14"):
+                s(f"attest_{step}_b", "attest", "--step", step, "--yes", "--json")
         s("attest_13_b", "attest", "--step", "13", "--yes", "--json")
         s("attest_14_b", "attest", "--step", "14", "--yes", "--json")
         s("stale_end", "stale", "--json")
@@ -334,7 +340,7 @@ def _stage4(stages: Stages) -> Session:
 
 
 def _stage5(stages: Stages) -> Session:
-    """Removal, on a side branch of the state after stage 4: a clause a criterion refines, then the whole first extension, which the second links to."""
+    """Removal, on a side branch of the state after stage 4: a clause a criterion refines, then the whole first extension, files first, while criteria still refine it."""
     def build() -> Session:
         s = Session(stages.copy(_stage4(stages).host, "stage5"))
         spec = s.host / "spec"
@@ -345,23 +351,12 @@ def _stage5(stages: Stages) -> Session:
         s("delete_entry", "json", "delete", "--id", ENTRY_1)
         s("gate13_files_without_entry", "spec-check", "spec", "--step", "13", "--json")
         (spec / S1).unlink(), (spec / D1).unlink()
-        s("gate13_kind_gone", "spec-check", "spec", "--step", "13", "--json")
-        s("stale_refused", "stale", "--json")
-        s("node_refused", "node", "show", RULE_ONE, "--json")
-        s("status_refused", "status", "--json")
-
-        def without_the_link(schema: dict[str, Any]) -> None:  # the place the finding names, corrected as a file
-            rule = schema["properties"]["delivery_rules"]["items"]
-            del rule["properties"]["relies_on"]
-            rule["required"] = [name for name in rule["required"] if name != "relies_on"]
-
-        edit(spec / S2, without_the_link)
-        for position in range(3):
-            s(f"delete_relies_on_{position}", "json", "delete", f"spec/{D2}", f".delivery_rules[{position}].relies_on", roots=REPO)
+        s("gate13_files_gone", "spec-check", "spec", "--step", "13", "--json")
+        s("gate14_files_gone", "spec-check", "spec", "--step", "14", "--json")
+        s("node_rule", "node", "show", RULE_ONE, "--json")
         s("delete_tc_validity", "json", "delete", "--id", TC_VALIDITY)
         s("delete_tc_expired", "json", "delete", "--id", TC_EXPIRED)
         s("prune", "attest", "--prune", "--json")
-        s("attest_14", "attest", "--step", "14", "--yes", "--json")
         s("stale_end", "stale", "--json")
         s("gate13", "spec-check", "spec", "--step", "13", "--json")
         commit(s.host, "stage 5 (side branch): extension 1 removed, what dangled corrected")
@@ -375,12 +370,11 @@ EXTENSION_1 = (ENTRY_1, KEY, POLICY, CL_EXPIRES, CL_REDEEMED, CL_BOUND)
 KINDS_1 = ("key-material", "token-policy", "policy-clause")
 LABEL_1, LABEL_2 = "cn:core:governance_label:security", "cn:core:governance_label:mandatory"
 """The label only the first entry uses, and the label of the second."""
-RULES = (RULE_ONE, RULE_LIFETIME, RULE_PLACEMENT)
 
 
 def _stage5b(stages: Stages) -> Session:
     """Removal in the order the text gives (prompt 13, "Order Of The Commands", "Later edits", "Removing an extension"), step by
-    numbered step, for the first extension (the second links to it), on a branch of the state stage 4 leaves.
+    numbered step, for the first extension (the rules of the second name its policy in a plain field, no link), on a branch of the state stage 4 leaves.
 
     Where the bullet names a command, that command is run as written; where it names none (the schema edit of step 1, the label
     of step 4), the edit is the plain one.  ``specdev stale`` is run after every numbered step: the text says the graph can be read.
@@ -393,19 +387,11 @@ def _stage5b(stages: Stages) -> Session:
         s("uses_text", "node", "show", POLICY)  # the last sentence of the bullet: `links in` lists what still uses a node
         s("uses_before", "node", "show", *EXTENSION_1[1:], "--json")
 
-        # (1) What uses its nodes goes first: each criterion that refines one of its obligations; then, in the other extension,
-        # the link property out of the schema file and the field out of each item.
+        # (1) What uses its nodes goes first: each criterion that refines one of its obligations.  No other extension links to
+        # one of its kinds, so the second half of the step has nothing to do: the rules name the policy in a plain field, which
+        # is data, not a link, and the text says nothing of it.
         for found in (TC_VALIDITY, TC_EXPIRED, TC_REDEEMED):
             s(f"delete_{found}", "json", "delete", "--id", found)
-
-        def without_the_link(schema: dict[str, Any]) -> None:  # out of `properties` and out of `required`: with the name left in
-            rule = schema["properties"]["delivery_rules"]["items"]  # `required`, the delete of the field that follows is refused
-            del rule["properties"]["relies_on"]
-            rule["required"] = [name for name in rule["required"] if name != "relies_on"]
-
-        edit(spec / S2, without_the_link)
-        for position in range(len(RULES)):
-            s(f"delete_relies_on_{position}", "json", "delete", f"spec/{D2}", f".delivery_rules[{position}].relies_on", roots=REPO)
         s("stale_1", "stale", "--json")
         s("uses_after", "node", "show", *EXTENSION_1[1:], "--json")
 
@@ -627,16 +613,17 @@ def test_stage_1_two_extensions_are_declared_and_their_files_written(stages: Sta
     x.exits(s["create_1_dry"], 0)
     x.equal("the dry run wrote no data file", s.notes["data_1_after_dry_run"], False)
     draft_1, draft_2 = read(DRAFT_1), read(DRAFT_2)
-    x.equal("the dry run lists the lock entry of every link of the draft (12)", (sorted(lock_entries(s["create_1_dry"], "to write")), len(links_in(draft_1))), (sorted(links_in(draft_1)), 12))
+    x.equal("the dry run lists the lock entry of every link of the draft (10)", (sorted(lock_entries(s["create_1_dry"], "to write")), len(links_in(draft_1))), (sorted(links_in(draft_1)), 10))
     x.exits(s["create_1"], 0)
     x.equal("the data file of extension 1 is the draft", s.notes["data_1"], draft_1)
     x.equal("its create reports the lock entry of every link", sorted(lock_entries(s["create_1"])), sorted(links_in(draft_1)))
     x.exits(s["create_2_dry"], 0, "a link to a seed that is not routed yet is the gate's finding, not the write's")
     x.exits(s["create_2"], 0)
     x.equal("the data file of extension 2 is the draft", s.notes["data_2"], draft_2)
-    x.equal("its create reports the lock entry of every link (8)", (sorted(lock_entries(s["create_2"])), len(links_in(draft_2))), (sorted(links_in(draft_2)), 8))
+    x.equal("its create reports the lock entry of every link, the nested rules' too (4)", (sorted(lock_entries(s["create_2"])), len(links_in(draft_2))), (sorted(links_in(draft_2)), 4))
     lock = set(s.notes["lock"])
     x.equal("the lock holds an entry for every link of both data files and of both entries", sorted(set(links_in(draft_1) + links_in(draft_2)) - lock), [])
+    x.equal("and none for a plain field that names a node of the extensions (no x-link: data, not a link)", sorted(entry for entry in lock if entry[1] in PLAIN_FIELDS), [])
 
     # A seed as a source needs its route to step 13 (guide, "The schema file"; E749).
     done = s["gate_seed_unrouted"]
@@ -680,7 +667,13 @@ def test_stage_1_two_extensions_are_declared_and_their_files_written(stages: Sta
     policy, clause = shown.get(POLICY, {}), shown.get(CL_REDEEMED_OLD, {})
     x.equal("the policy is a node of step 13, of the kind and role its schema declares, defined in its data file", (policy.get("kind"), policy.get("step"), policy.get("role"), policy.get("file")), ("token-policy", "13", "obligation-system", D1))
     x.equal("the clauses nested in the policy are its children", sorted(policy.get("children", [])), sorted([CL_EXPIRES, CL_REDEEMED_OLD, CL_SIGNATURE]))
-    x.equal("the policy links out as its item says", sorted((link["field"], link["target"]) for link in policy.get("outgoing", [])), [("derives_from", FR), ("relies_on", KEY), ("verified_by", FIX_EXPIRED)])
+    x.equal("the policy links out as its item says, and its plain field signing_key is no link", sorted((link["field"], link["target"]) for link in policy.get("outgoing", [])), [("derives_from", FR), ("verified_by", FIX_EXPIRED)])
+    channel = shown.get(CHANNEL, {})
+    x.equal(
+        "the rules nested in the channel are its children, and its one link is to the third party",
+        (sorted(channel.get("children", [])), sorted((link["field"], link["target"]) for link in channel.get("outgoing", []))),
+        (sorted([RULE_ONE, RULE_LIFETIME]), [("derives_from", "seed-accounts"), ("relies_on", "tp-mailrelay")]),
+    )
     x.equal(
         "a nested clause is a node of its own kind with its own links",
         (clause.get("kind"), clause.get("step"), sorted((link["field"], link["target"]) for link in clause.get("outgoing", []))),
@@ -705,24 +698,30 @@ def _blockers(done: Done) -> Counter[tuple[str, str, str]]:
 
 def _gate14_difference(done: Done, base: Session) -> tuple[dict[Key, int], dict[Key, int]]:
     """What blocks step 14 now beyond the start host, and what of the start host no longer does."""
-    return difference(keys(blocking(done), without=NOT_JUDGED), keys(blocking(base["gate14"]), without=NOT_JUDGED))
+    return difference(keys(blocking(done)), keys(blocking(base["gate14"])))
 
 
 def test_stage_2_criteria_refine_the_obligations_and_the_gate_names_what_nothing_uses(stages: Stages) -> None:
     base, s = _baseline(stages), _stage2(stages)
     x = Expectations("stage 2 (step 14 criteria)")
 
-    # An obligation nothing uses is E740, owned by step 14 (prompt 14; guide, "Findings").  The policy is used: two rules rely on it (design 5.2).
+    # An obligation nothing uses is E740, owned by step 14 (prompt 14; guide, "Findings").  The policy too: the rules name it in a
+    # plain field, which is data and no use (design 4.4, 5.2).
     done = s["gate14_before"]
     x.exits(done, 1)
     added, removed = _gate14_difference(done, base)
-    unused = (CL_EXPIRES, CL_REDEEMED_OLD, CL_SIGNATURE, RULE_ONE, RULE_LIFETIME)
+    unused = (POLICY, CL_EXPIRES, CL_REDEEMED_OLD, CL_SIGNATURE, RULE_ONE, RULE_LIFETIME)
     x.equal(
-        "step 14 is told of each clause and rule that nothing uses, and of the clause that constrains the API the task builds",
+        "step 14 is told of the policy, each clause and each rule that nothing uses, and of the clause that constrains the API the task builds",
         added,
         {**{("E740", node, "step:14"): 1 for node in unused}, ("E744", TASK, "step:14"): 1},
     )
     x.equal("the FR of the reset request is used now (the rules derive from it): its E740 is gone, and nothing else of the start host", removed, {("E740", FR_REQUEST, "step:14"): 1})
+    x.equal(
+        "the NFR that only the justified_by of ext-02 names is still unused: justified_by names why an extension exists and is no use (design 5.2)",
+        [key(finding) for finding in having(blocking(done), "E740", NFR)],
+        [("E740", NFR, "step:14")],
+    )
     for node in unused:
         said = [words(finding) for finding in having(blocking(done), "E740", node)]
         x.check(f"E740 of {node} says a task criterion refines such a node, and how to park it", bool(said) and all("task-criterion refines (step 14)" in text and "scope_reason" in text for text in said), said)
@@ -786,37 +785,27 @@ def test_stage_2_criteria_refine_the_obligations_and_the_gate_names_what_nothing
 def test_stage_3_edits_by_id_keep_the_lock_in_step(stages: Stages) -> None:
     s = _stage3(stages)
     x = Expectations("stage 3 (edits by id)")
-    rules_to_policy = [(RULE_ONE, "relies_on", POLICY), (RULE_LIFETIME, "relies_on", POLICY)]
     criteria_then = {**REFINED, TC_REDEEMED: CL_REDEEMED_OLD}
+    of_the_rules = [(TC_SINGLE_LINK, "refines", RULE_ONE), (TC_LIFETIME, "refines", RULE_LIFETIME)]
 
-    # A contract field of a context node: the link to it, and every link below it, is suspect (design 4.5: the chain stamp).
+    # A contract field of a context node that only plain fields name: no link reaches it, so nothing is suspect (design 4.4).
     x.exits(s["patch_key"], 0)
-    x.equal("the edit of the key makes 8 links suspect: 3 of step 13, 5 of step 14", newly_suspect(s["patch_key"]), {"13": 3, "14": 5})
-    x.exits(s["gate13_suspects"], 0, "a suspect link does not block its step: the merge gate owns it")
-    x.equal("the step gate of 13 stays CLEAR", (gate(s["gate13_suspects"]).get("result"), [key(finding) for finding in blocking(s["gate13_suspects"])]), ("clear", []))
-    x.equal(
-        "it reports the three suspect links of step 13 (E763) outside what blocks",
-        Counter(finding.get("node_id") for finding in having(not_blocking(s["gate13_suspects"]), "E763") if finding.get("node_id") not in CRITERIA),
-        {POLICY: 1, RULE_ONE: 1, RULE_LIFETIME: 1},
-    )
-    listed = suspects(s["stale_after_key"])
-    x.equal(
-        "stale lists, for step 13, the policy's link to the key (its content changed) and the rules' links to the policy (changed above)",
-        listed.get("13"),
-        {(POLICY, "relies_on", KEY, "content_changed"), *((holder, link, target, "upstream_changed") for holder, link, target in rules_to_policy)},
-    )
-    x.equal("and for step 14 the refines link of each of the five criteria", {(holder, link, target) for holder, link, target, _cause in listed.get("14", set())}, {(found, "refines", target) for found, target in criteria_then.items()})
-    x.equal("every suspect link names the key as the root of the change", roots_of(s["stale_after_key"]), {KEY})
+    x.equal("the edit of the key makes no link suspect: the policy names it in a plain field", newly_suspect(s["patch_key"]), {})
+    x.equal("stale lists nothing", suspect_total(s["stale_after_key"]), 0)
 
-    # Upward first: a criterion whose target still holds a suspect link is refused (E764); the others are accepted in the same run.
-    done = s["attest_14_first"]
-    x.exits(done, 1, "step 14 before step 13")
-    x.equal("E764 for the three criteria whose policy or rule holds a suspect link itself", sorted(blocked(done)), sorted([TC_VALIDITY, TC_SINGLE_LINK, TC_LIFETIME]))
-    x.equal("the two criteria that refine a clause are accepted (a clause holds no suspect link)", sorted(attested(done)), sorted([(TC_EXPIRED, "refines", CL_EXPIRES), (TC_REDEEMED, "refines", CL_REDEEMED_OLD)]))
-    x.exits(s["attest_13"], 0)
-    x.equal("attest --step 13 accepts the three links of step 13", sorted(attested(s["attest_13"])), sorted([(POLICY, "relies_on", KEY), *rules_to_policy]))
+    # A contract field of a container: a parent's change reaches the links into its children (design 4.5: the chain stamp).
+    x.exits(s["patch_channel"], 0)
+    x.equal("the edit of the channel makes the 2 links into its rules suspect, both of step 14", newly_suspect(s["patch_channel"]), {"14": 2})
+    x.exits(s["gate13_suspects"], 0)
+    x.equal("the step gate of 13 stays CLEAR", (gate(s["gate13_suspects"]).get("result"), [key(finding) for finding in blocking(s["gate13_suspects"])]), ("clear", []))
+    listed = suspects(s["stale_after_channel"])
+    x.equal(
+        "stale lists the refines link of each criterion of a rule (changed above), and nothing of step 13",
+        listed,
+        {"14": {(holder, link, target, "upstream_changed") for holder, link, target in of_the_rules}},
+    )
     x.exits(s["attest_14"], 0)
-    x.equal("then attest --step 14 accepts the three that were refused", sorted(attested(s["attest_14"])), sorted([(TC_VALIDITY, "refines", POLICY), (TC_SINGLE_LINK, "refines", RULE_ONE), (TC_LIFETIME, "refines", RULE_LIFETIME)]))
+    x.equal("attest --step 14 accepts the two", sorted(attested(s["attest_14"])), sorted(of_the_rules))
     x.equal("no link is suspect", suspect_total(s["stale_clean"]), 0)
 
     # A contract field of a nested obligation: the one link to it.
@@ -828,15 +817,14 @@ def test_stage_3_edits_by_id_keep_the_lock_in_step(stages: Stages) -> None:
     # A link field of a parent: its own links are part of its text, and a parent's change reaches the links into its children (design 4.5).
     x.exits(s["policy_second_verifier"], 0)
     x.equal("the insert writes the lock entry of the new link", lock_entries(s["policy_second_verifier"]), [(POLICY, "verified_by", FIX_REUSED)])
-    x.equal("a new link of the policy makes 7 links suspect: the 2 rules, the 5 criteria", newly_suspect(s["policy_second_verifier"]), {"13": 2, "14": 5})
-    x.exits(s["attest_13_b"], 0)
-    x.equal("attest --step 13 accepts the rules' links", sorted(attested(s["attest_13_b"])), sorted(rules_to_policy))
+    of_the_policy = [(found, "refines", target) for found, target in criteria_then.items() if target in (POLICY, CL_EXPIRES, CL_REDEEMED_OLD)]
+    x.equal("a new link of the policy makes 3 links suspect: the criteria of the policy and of its two clauses", newly_suspect(s["policy_second_verifier"]), {"14": 3})
     x.exits(s["attest_14_b"], 0)
-    x.equal("attest --step 14 accepts the five criteria", sorted(attested(s["attest_14_b"])), sorted((found, "refines", target) for found, target in criteria_then.items()))
+    x.equal("attest --step 14 accepts the three criteria", sorted(attested(s["attest_14_b"])), sorted(of_the_policy))
 
     # A new item nested in an item goes in by the id of its parent, with its lock entries (guide, "Later changes").
     x.exits(s["insert_nested"], 0)
-    x.equal("the nested insert writes the lock entry of each link of the new clause", sorted(lock_entries(s["insert_nested"])), sorted(links_of(final_item(Path(D1).name, "policies", CL_BOUND), "clause_id")))
+    x.equal("the nested insert writes the lock entry of each link of the new clause", sorted(lock_entries(s["insert_nested"])), sorted(links_of(final_item(Path(D1).name, CL_BOUND))))
 
     # Delete by id: the parked clause nothing links to goes with its lock entries, and breaks nothing.
     x.exits(s["delete_clause"], 0)
@@ -856,18 +844,15 @@ def test_stage_3_edits_by_id_keep_the_lock_in_step(stages: Stages) -> None:
     x.says(s["rename_entry"], "E770", "$id", "$schema")
     x.equal("the refused rename changed no entry", s.notes["entries_after_refused_rename"], [ENTRY_1, ENTRY_2])
 
-    # A new item at the top of a data file goes in by path; its links are E761 until attest (prompt 13, "Later edits").
-    x.exits(s["insert_top"], 0)
+    # A new item nested in a container goes in by the id of its parent too, with its lock entries (prompt 13, "Later edits").
+    x.exits(s["insert_rule"], 0)
+    x.equal("the insert writes the lock entry of each link of the new rule", sorted(lock_entries(s["insert_rule"])), sorted(links_of(final_item(Path(D2).name, RULE_PLACEMENT))))
     done = s["gate13_new_item"]
-    x.exits(done, 1, "the links of the item written by path have no lock entry")
-    new_links = links_of(final_item(Path(D2).name, "delivery_rules", RULE_PLACEMENT), "rule_id")
-    x.equal("what blocks step 13 is one E761 for each of the item's four links", keys(blocking(done)), {("E761", RULE_PLACEMENT, "step:13"): 4})
-    x.check("each E761 names the command that accepts the link", all("attest" in words(finding) for finding in blocking(done)), [words(finding) for finding in blocking(done)])
-    x.exits(s["attest_new_item"], 0)
-    x.equal("attest of the new item writes the four entries", sorted(attested(s["attest_new_item"])), sorted(new_links))
+    x.exits(done, 0)
+    x.equal("the step gate of 13 says CLEAR", (gate(done).get("result"), [key(finding) for finding in blocking(done)]), ("clear", []))
 
-    # The step form knows only the collections of the manifest (guide, "Known limits").
-    x.exits(s["insert_step_form"], 1, "json insert --step 13 on a section of a data file")
+    # The step form takes a top-level section of a data file only (prompt 13, "Later edits"): the rules are nested in the channel.
+    x.exits(s["insert_step_form"], 1, "json insert --step 13 on a list no data file has at its top")
     x.says(s["insert_step_form"], "E767", "delivery_rules")
     x.equal("the refused insert wrote no rule", s.notes["rules_after_refused_insert"], [RULE_ONE, RULE_LIFETIME, RULE_PLACEMENT])
 
@@ -926,19 +911,36 @@ def test_stage_4_an_upstream_edit_makes_the_links_of_the_extensions_suspect_and_
     x.exits(s["attest_14"], 0)
     x.equal("attest --step 14 accepts the criteria's links", sorted(attested(s["attest_14"])), sorted(to_the_rules))
 
-    # The name of a secret of step 02a, two levels above the policy: the key, the policy, the rules, the criteria.
-    done = s["edit_secret"]
+    # The pin of the third party the channel relies on: the links to it, and the links into the rules nested in the channel.
+    done = s["edit_third_party"]
     x.exits(done, 0)
-    x.equal("the edit of the secret makes 5 links of step 13 and 5 of step 14 suspect", {step: newly_suspect(done).get(step) for step in ("13", "14")}, {"13": 5, "14": 5})
-    x.equal("in the other steps it makes suspect what it makes suspect on the start host", _suspect_beyond_the_extensions(done), _suspect_beyond_the_extensions(base["edit_secret"]))
-    chain = [(KEY, "relies_on", SECRET), (POLICY, "relies_on", KEY), *((rule, "relies_on", POLICY) for rule in rules)]
-    listed = suspects(s["stale_secret"])
-    x.equal("stale lists the key's link to the secret (content) and the links below it (changed above)", listed.get("13"), {(KEY, "relies_on", SECRET, "content_changed"), *((holder, link, target, "upstream_changed") for holder, link, target in chain[1:])})
-    x.equal("and the refines link of each of the five criteria", {(holder, link, target) for holder, link, target, _cause in listed.get("14", set())}, {(found, "refines", target) for found, target in REFINED.items()})
+    to_the_third_party = [(ENTRY_2, "justified_by", THIRD_PARTY), (CHANNEL, "relies_on", THIRD_PARTY)]
+    through_the_nfr = (ENTRY_2, "justified_by", NFR)
+    of_the_rules = [(TC_SINGLE_LINK, "refines", RULE_ONE), (TC_LIFETIME, "refines", RULE_LIFETIME)]
+    x.equal(
+        "the edit makes 3 links of step 13 suspect, and in step 14 the 2 criteria of the rules more than on the start host",
+        {step: newly_suspect(done).get(step, 0) for step in ("13", "14")},
+        {"13": 3, "14": newly_suspect(base["edit_third_party"]).get("14", 0) + 2},
+    )
+    x.equal("in the other steps it makes suspect what it makes suspect on the start host", _suspect_beyond_the_extensions(done), _suspect_beyond_the_extensions(base["edit_third_party"]))
+    listed = suspects(s["stale_third_party"])
+    x.equal(
+        "stale lists the entry's and the channel's links to the third party (its content changed), and the entry's link to the NFR that relies on it (changed above)",
+        listed.get("13"),
+        {*((holder, link, target, "content_changed") for holder, link, target in to_the_third_party), (*through_the_nfr, "upstream_changed")},
+    )
+    x.equal(
+        "and, of the criteria of the life, those of the rules: a rule is nested in the channel, so the channel's change is above it",
+        {(holder, link, target, cause) for holder, link, target, cause in listed.get("14", set()) if holder in CRITERIA},
+        {(holder, link, target, "upstream_changed") for holder, link, target in of_the_rules},
+    )
+    for step in sorted(listed):
+        if step not in ("13", "14"):
+            x.exits(s[f"attest_{step}_b"], 0)
     x.exits(s["attest_13_b"], 0)
-    x.equal("attest --step 13 accepts the chain in one run, upward first", sorted(attested(s["attest_13_b"])), sorted(chain))
+    x.equal("attest --step 13, after the steps above, accepts the three links", sorted(attested(s["attest_13_b"])), sorted([*to_the_third_party, through_the_nfr]))
     x.exits(s["attest_14_b"], 0)
-    x.equal("attest --step 14 accepts the five criteria", sorted(attested(s["attest_14_b"])), sorted((found, "refines", target) for found, target in REFINED.items()))
+    x.equal("attest --step 14 accepts the criteria of the rules", sorted(link for link in attested(s["attest_14_b"]) if link[0] in CRITERIA), sorted(of_the_rules))
 
     # The end of the stage.
     x.equal("no link is suspect", suspect_total(s["stale_end"]), 0)
@@ -983,31 +985,32 @@ def test_stage_5_removing_an_item_and_a_whole_extension_names_each_thing_that_da
         said = [words(finding) for finding in found if f"{place}:" in words(finding) or finding.get("file") == place]
         x.check(f"one of them says that no entry declares {place}, and the two ways out (declare it, or take the file away)", len(said) == 1 and f"no entry of {MANIFEST} declares it" in said[0] and "declare" in said[0].replace("declares it", "") and re.search(r"delete|remove|move", said[0]), [words(finding) for finding in found])
 
-    # The files are removed while the schema of the other extension still links to a kind they declared: ONE finding, on that schema, at the link.
-    pointer = "/properties/delivery_rules/items/properties/relies_on"
-    done = s["gate13_kind_gone"]
+    # The files are removed while criteria still refine its obligations: no other schema names its kinds, so the graph is read,
+    # step 13 is clear, and each criterion that refines a node that is gone is an E700 of step 14.
+    done = s["gate13_files_gone"]
+    x.exits(done, 0)
+    x.equal("nothing blocks step 13", [key(finding) for finding in blocking(done)], [])
+    done = s["gate14_files_gone"]
     x.exits(done, 1)
-    found = blocking(done)
-    x.equal("one finding blocks step 13, an E520 of step 13", [(finding["code"], finding.get("owner")) for finding in found], [("E520", "step:13")])
-    x.check("it names the schema file, the link and the kind that is not declared", bool(found) and all(word in words(found[0]) for word in (S2, pointer, "'token-policy'", "not a declared kind")), [words(finding) for finding in found])
-    for name in ("stale_refused", "node_refused", "status_refused"):
-        done = s[name]
-        x.exits(done, 1, "the graph is not built while a schema is refused")
-        refused = refusal(done)
-        x.check(f"{done.argv[0]} refuses with that one finding: the schema file and the link", len(refused) == 1 and all(word in words(refused[0]) for word in (S2, pointer, "'token-policy'")), [words(finding) for finding in refused] or done.said)
+    dangling = having(blocking(done), "E700")
+    x.equal("E700 on each criterion that refines a node of the removed extension, owned by step 14", keys(dangling), {("E700", TC_VALIDITY, "step:14"): 1, ("E700", TC_EXPIRED, "step:14"): 1})
+    done = s["node_rule"]
+    x.exits(done, 0, "the graph is built")
+    rule = next(iter((done.json() or {}).get("nodes", [])), {})
+    x.equal(
+        "the rule that names the policy in its plain field keeps its links and states no link to the policy: the field is data, not a link (design 4.4)",
+        sorted((link["field"], link["target"]) for link in rule.get("outgoing", [])),
+        [("derives_from", FR_REQUEST), ("verified_by", JOB)],
+    )
 
-    # The schema is corrected at the place the finding names; what still names the removed extension is taken away; the lock follows.
-    for position in range(3):
-        x.exits(s[f"delete_relies_on_{position}"], 0)
+    # What still names the removed extension in a link is taken away; the lock follows.
     x.exits(s["delete_tc_validity"], 0)
     x.exits(s["delete_tc_expired"], 0)
     x.exits(s["prune"], 0)
     final_1 = read(FINAL / Path(D1).name)
-    gone = [link for link in links_in(final_1) if link[0] != CL_REDEEMED] + [(rule, "relies_on", POLICY) for rule in (RULE_ONE, RULE_LIFETIME, RULE_PLACEMENT)]
+    gone = [link for link in links_in(final_1) if link[0] != CL_REDEEMED]
     pruned = sorted((entry["source"], entry["field"], entry["target"]) for entry in (s["prune"].json() or {}).get("pruned", []))
-    x.equal("attest --prune removes the entry of each link that is gone: those of the removed items, and the rules' links to the policy (14)", (pruned, len(gone)), (sorted(gone), 14))
-    x.exits(s["attest_14"], 0)
-    x.equal("the rules changed (a link less): the criteria that refine them are accepted again", sorted(attested(s["attest_14"])), sorted([(TC_SINGLE_LINK, "refines", RULE_ONE), (TC_LIFETIME, "refines", RULE_LIFETIME)]))
+    x.equal("attest --prune removes the entry of each link of the removed items (9)", (pruned, len(gone)), (sorted(gone), 9))
 
     # The end: step 13 is clear and nothing names a node of the removed extension.
     x.equal("no link is suspect", suspect_total(s["stale_end"]), 0)
@@ -1042,22 +1045,20 @@ def test_stage_5b_an_extension_is_removed_in_the_order_of_the_text_and_the_graph
     the gate between them, and what it promises at the end."""
     base, s = _baseline(stages), _stage5b(stages)
     x = Expectations("stage 5b (removal in the order of the text)")
-    to_the_rules = {(TC_SINGLE_LINK, "refines", RULE_ONE), (TC_LIFETIME, "refines", RULE_LIFETIME)}
-    """The rules lose a link in step 1, and a node's links are part of its text (design 4.5): the two links to them are suspect until step 5."""
 
     def read_at(name: str, step: str) -> None:
         done = s[name]
         x.exits(done, 0, f"the graph is read after step {step}")
-        x.equal(f"after step {step} stale lists the links to the two rules that changed, and no other", {(holder, link, target) for found in suspects(done).values() for holder, link, target, _cause in found}, to_the_rules)
+        x.equal(f"after step {step} stale lists no link: nothing that stays links to the extension", suspect_total(done), 0)
 
     # The instrument of step 1: `links in` of node show says what still uses a node.
     x.exits(s["uses_text"], 0)
     x.says(s["uses_text"], "links in", what="node show of the policy")
     users = _users_from_outside(s["uses_before"])
     x.equal(
-        "before the removal, node show counts the users of each node of the extension from outside it: a criterion for the policy and for two clauses, the three rules for the policy",
+        "before the removal, node show counts the users of each node of the extension from outside it: a criterion for the policy and for two clauses (the rules' plain field is no link)",
         users,
-        {KEY: set(), POLICY: {("refines", "task-criterion", 1), ("relies_on", "delivery-rule", 3)}, CL_EXPIRES: {("refines", "task-criterion", 1)}, CL_REDEEMED: {("refines", "task-criterion", 1)}, CL_BOUND: set()},
+        {KEY: set(), POLICY: {("refines", "task-criterion", 1)}, CL_EXPIRES: {("refines", "task-criterion", 1)}, CL_REDEEMED: {("refines", "task-criterion", 1)}, CL_BOUND: set()},
     )
 
     # (1) What uses its nodes goes first.
@@ -1065,8 +1066,6 @@ def test_stage_5b_an_extension_is_removed_in_the_order_of_the_text_and_the_graph
         done = s[f"delete_{found}"]
         x.exits(done, 0)
         x.equal(f"the delete of {found} removes its lock entries and breaks nothing", (sorted(lock_entries(done, "removed")), broken(done)), (sorted([(found, "refines", REFINED[found]), (found, "verified_by", verifier)]), []))
-    for position in range(len(RULES)):
-        x.exits(s[f"delete_relies_on_{position}"], 0, "the field out of an item, by the command of the text")
     read_at("stale_1", "1")
     x.equal("after step 1 nothing outside the extension uses a node of it", _users_from_outside(s["uses_after"]), {node: set() for node in EXTENSION_1[1:]})
 
@@ -1097,14 +1096,11 @@ def test_stage_5b_an_extension_is_removed_in_the_order_of_the_text_and_the_graph
 
     # (5) The lock: the entries of the links that are gone, then each holder stale lists.
     x.exits(s["prune"], 0)
-    gone = [*s.notes["links_of_extension_1"], *((rule, "relies_on", POLICY) for rule in RULES)]
+    gone = s.notes["links_of_extension_1"]
     pruned = sorted((entry["source"], entry["field"], entry["target"]) for entry in (s["prune"].json() or {}).get("pruned", []))
-    x.equal("attest --prune removes the entry of each link that is gone: those of the items of the extension, and the rules' links to the policy (16)", (pruned, len(gone)), (sorted(gone), 16))
+    x.equal("attest --prune removes the entry of each link of the items of the extension (11)", (pruned, len(gone)), (sorted(gone), 11))
     read_at("stale_5", "5 (after the prune)")
-    x.equal("the holders stale lists are the two criteria", sorted(s.notes["holders"]), sorted(holder for holder, _link, _target in to_the_rules))
-    for holder, link, target in sorted(to_the_rules):
-        done = s.runs.get(f"attest_{holder}")
-        x.check(f"attest {holder} --yes accepts its link", done is not None and done.code == 0 and attested(done) == [(holder, link, target)], "stale did not list it" if done is None else f"exit {done.code}: {done.said}")
+    x.equal("stale lists no holder to attest", s.notes["holders"], [])
     x.exits(s["stale_end"], 0, "the graph is read after step 5")
     x.equal("no link is suspect", suspect_total(s["stale_end"]), 0)
 
@@ -1155,7 +1151,7 @@ def test_stage_5b_an_extension_is_removed_in_the_order_of_the_text_and_the_graph
 
 def _merge_difference(done: Done, base: Session) -> tuple[dict[Key, int], dict[Key, int]]:
     """The errors of the merge gate beyond the start host's, and the start host's that are gone."""
-    return difference(keys(merge_errors(done), without=NOT_JUDGED), keys(merge_errors(base["merge"]), without=NOT_JUDGED))
+    return difference(keys(merge_errors(done)), keys(merge_errors(base["merge"])))
 
 
 REACHED_SINCE_THE_START = {("E740", FR_REQUEST, "step:14"): 1, ("E566", FR_REQUEST, "step:14"): 1, ("E740", "ac-password-reset-2", "step:14"): 1}
@@ -1220,6 +1216,8 @@ def _by_code(found: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]:
 
 
 NESTED = (f"{CL_EXPIRES} ({POLICY})", f"{CL_REDEEMED} ({POLICY})")
+RULE_ROWS = (f"{RULE_ONE} ({CHANNEL})", f"{RULE_LIFETIME} ({CHANNEL})")
+"""The rows of the two rules a criterion refines: each comes with the channel that holds it, in brackets, as a clause with its policy."""
 """A nested obligation as a pack lists it: with its holder in brackets, as a core criterion is listed with its FR."""
 
 
@@ -1251,16 +1249,18 @@ def test_stage_7_the_milestone_builds_and_proves_the_obligations_of_the_extensio
     x.exits(done, 1)
     x.equal("the close gate: E810 and E811 for each of the five criteria, and the sign-off (E814)", _by_code(_close_errors(done)), {"E810": all_criteria, "E811": all_criteria, "E814": [MS]})
 
-    # The pack of the planner: the obligations of both extensions, a nested one with its holder, the context nodes they link to (guide, "The life of an extension").
+    # The pack of the planner: the obligations of both extensions, a nested one with its holder (design 8.5; recipes.with_host_kinds).
+    # No obligation links to a kind of an extension (a dependency between them is a plain field), and no context kind is nested
+    # in an obligation, so there is no extension context section: the key reaches no pack.
     x.exits(s["pack_16a"], 0)
     planner, before = pack(s["pack_16a"]), pack(base["pack_16a"])
     x.equal("pack 16a keeps the obligations of the start host", [item for item in before.get("obligations", []) if item not in planner.get("obligations", [])], [])
     x.equal(
-        "pack 16a lists the five obligations the criteria refine, each nested clause with its policy in brackets",
+        "pack 16a lists the five obligations the criteria refine, each nested clause with its policy and each rule with its channel in brackets",
         sorted(item for item in planner.get("obligations", []) if item not in before.get("obligations", [])),
-        sorted([POLICY, RULE_ONE, RULE_LIFETIME, *NESTED]),
+        sorted([POLICY, *RULE_ROWS, *NESTED]),
     )
-    x.equal("pack 16a lists the context nodes those obligations link to under extension context", sorted(planner.get("extension context", [])), sorted([CHANNEL, KEY]))
+    x.equal("pack 16a has no extension context section", "extension context" in planner, False)
 
     # Plan items by path, each accepted; then the gate asks for execution, not for realisation.
     x.exits(s["plan_pattern"], 0)
@@ -1277,18 +1277,18 @@ def test_stage_7_the_milestone_builds_and_proves_the_obligations_of_the_extensio
         x.exits(s[name], 0)
     x.check("pack 16b of the item of a clause lists the clause with its policy in brackets", NESTED[0] in pack(s["pack_16b_clause"]).get("obligations", []), pack(s["pack_16b_clause"]).get("obligations"))
     builder = pack(s["pack_16b_policy"])
-    x.check("pack 16b of the item of the policy lists the policy, and the key it relies on under extension context", POLICY in builder.get("obligations", []) and KEY in builder.get("extension context", []), {name: builder.get(name) for name in ("obligations", "extension context")})
-    for name, rule in (("pack_16b_rule", RULE_ONE), ("pack_16b_rule_lifetime", RULE_LIFETIME)):
+    x.check(
+        "pack 16b of the item of the policy lists the policy, and nothing of the key it names in a plain field",
+        POLICY in builder.get("obligations", []) and not [row for rows in builder.values() for row in rows if KEY in row],
+        builder,
+    )
+    for name, row in (("pack_16b_rule", RULE_ROWS[0]), ("pack_16b_rule_lifetime", RULE_ROWS[1])):
         builder = pack(s[name])
-        x.check(f"pack 16b of the item of {rule} lists the rule", rule in builder.get("obligations", []), builder.get("obligations"))
-        x.equal(
-            f"its extension context lists the channel the rule is part of and the policy of the other extension it relies on (one hop: not the key of that policy)",
-            sorted(builder.get("extension context", [])),
-            sorted([CHANNEL, POLICY]),
-        )
+        x.check(f"pack 16b of its item lists {row}: the rule with the channel that holds it", row in builder.get("obligations", []), builder.get("obligations"))
+        x.equal("and no extension context section: the policy the rule names in a plain field is not reached", "extension context" in builder, False)
     reviewer = pack(s["pack_16c"])
-    x.equal("pack 16c lists the five obligations, each nested clause with its policy in brackets", sorted(item for item in reviewer.get("obligations", []) if names_extension(item)), sorted([POLICY, RULE_ONE, RULE_LIFETIME, *NESTED]))
-    x.equal("pack 16c lists the context nodes under extension context", sorted(reviewer.get("extension context", [])), sorted([CHANNEL, KEY]))
+    x.equal("pack 16c lists the five obligations, each nested one with its holder in brackets", sorted(item for item in reviewer.get("obligations", []) if names_extension(item)), sorted([POLICY, *RULE_ROWS, *NESTED]))
+    x.equal("pack 16c has no extension context section", "extension context" in reviewer, False)
 
     # Execution records; the gate then asks only for proof.
     for item in ITEMS:
@@ -1441,19 +1441,19 @@ class Wanted:
 Mistake = Callable[[Path, Subject, Expectations], Wanted]
 
 LIFE = Subject(
-    name="life", entry=ENTRY_1, context=("key_material", "key-material", "key_id"), obligation=("policies", "token-policy", "policy_id"),
+    name="life", entry=ENTRY_1, context=("key_material", "key-material", "key_id"), obligation=(("policies",), "token-policy", "policy_id"),
     nested=(("policies", "clauses"), "policy-clause"), wrong_value=("key_material", 0, "rotation_days", "ninety", "integer"),
-    wrong_id="vc:ext-01-token-policy", wrong_data_schema="vc:ext-02-reset-mail", renamed=(ENTRY_2, "delivery_rules"),
-    unknown_link=(ENTRY_2, ("delivery_rules", "relies_on")), others=(stem_of(ENTRY_2),),
+    wrong_id="vc:ext-01-token-policy", wrong_data_schema="vc:ext-02-reset-mail", renamed=(ENTRY_2, ("channels", "delivery_rules")),
+    unknown_link=(ENTRY_2, ("channels", "delivery_rules", "derives_from")), others=(stem_of(ENTRY_2),),
 )
-"""The first extension of the life, after stage 4: a kind of the second extension links to a kind of this one."""
+"""The first extension of the life, after stage 4: the second extension names a node of this one in a plain field."""
 EXAMPLE = Subject(
-    name="example", entry="ext-01-database", context=("datastores", "datastore", "datastore_id"), obligation=("tables", "table", "table_id"),
-    nested=(("tables",), "table"), wrong_value=("tables", 0, "columns", "x", "array"),
-    wrong_id="vc:ext-01-db", wrong_data_schema="vc:ext-09-nowhere", renamed=("ext-01-database", "datastores"),
-    unknown_link=("ext-01-database", ("tables", "verified_by")),
+    name="example", entry="ext-01-database", context=("datastores", "datastore", "datastore_id"), obligation=(("datastores", "tables"), "table", "table_id"),
+    nested=(("datastores", "tables"), "table"), wrong_value=("datastores", 0, "engine", 7, "string"),
+    wrong_id="vc:ext-01-db", wrong_data_schema="vc:ext-09-nowhere", renamed=("ext-01-database", ("datastores",)),
+    unknown_link=("ext-01-database", ("datastores", "tables", "verified_by")),
 )
-"""The extension of ``tests/fixtures/extension_example``: one extension, no nested kind."""
+"""The extension of ``tests/fixtures/extension_example``: one extension, its tables nested in their datastore."""
 
 
 def _array(schema: dict[str, Any], path: tuple[str, ...]) -> dict[str, Any]:
@@ -1533,13 +1533,13 @@ def role_of_a_verifier(host: Path, subject: Subject, x: Expectations) -> Wanted:
 
 
 def step_is_set(host: Path, subject: Subject, x: Expectations) -> Wanted:
-    edit(_schema(host, subject.entry), lambda schema: schema["properties"][subject.obligation[0]]["x-node"].update({"step": "13"}))
-    return Wanted(schema_place(subject.entry), (f"/properties/{subject.obligation[0]}", "may not set 'step'"), strangers=subject.others)
+    edit(_schema(host, subject.entry), lambda schema: _array(schema, subject.obligation[0])["x-node"].update({"step": "13"}))
+    return Wanted(schema_place(subject.entry), (_pointer(subject.obligation[0]), "may not set 'step'"), strangers=subject.others)
 
 
 def contract_names_no_property(host: Path, subject: Subject, x: Expectations) -> Wanted:
-    edit(_schema(host, subject.entry), lambda schema: schema["properties"][subject.obligation[0]]["x-node"]["contract"].append("summary"))
-    return Wanted(schema_place(subject.entry), (f"/properties/{subject.obligation[0]}", f"'{subject.obligation[1]}'", "'summary'", "no property of its item"), strangers=subject.others)
+    edit(_schema(host, subject.entry), lambda schema: _array(schema, subject.obligation[0])["x-node"]["contract"].append("summary"))
+    return Wanted(schema_place(subject.entry), (_pointer(subject.obligation[0]), f"'{subject.obligation[1]}'", "'summary'", "no property of its item"), strangers=subject.others)
 
 
 def id_not_required(host: Path, subject: Subject, x: Expectations) -> Wanted:
@@ -1582,9 +1582,9 @@ def item_without_lifecycle(host: Path, subject: Subject, x: Expectations) -> Wan
 
 
 def name_of_a_toolkit_kind(host: Path, subject: Subject, x: Expectations) -> Wanted:
-    entry, name = subject.renamed
-    edit(_schema(host, entry), lambda schema: schema["properties"][name]["x-node"].update({"kind": "rule"}))
-    return Wanted(schema_place(entry), (f"/properties/{name}", "kind 'rule'", "more than one site"), strangers=_strangers(subject, entry))
+    entry, path = subject.renamed
+    edit(_schema(host, entry), lambda schema: _array(schema, path)["x-node"].update({"kind": "rule"}))
+    return Wanted(schema_place(entry), (_pointer(path), "kind 'rule'", "more than one site"), strangers=_strangers(subject, entry))
 
 
 def link_to_a_kind_nobody_declares(host: Path, subject: Subject, x: Expectations) -> Wanted:
@@ -1613,7 +1613,7 @@ def _named(finding: Mapping[str, Any]) -> str:
 @pytest.mark.parametrize("subject", [LIFE, EXAMPLE], ids=lambda subject: subject.name)
 @pytest.mark.parametrize("mistake", MISTAKES, ids=lambda mistake: mistake.__name__)
 def test_stage_9_one_mistake_is_one_finding_of_step_13_that_names_the_file_and_the_place(stages: Stages, tmp_path: Path, mistake: Mistake, subject: Subject) -> None:
-    """Each mistake on a clean copy: of the life after stage 4 (two extensions, one linking to the other) and of the other extension fixture of the suite."""
+    """Each mistake on a clean copy: of the life after stage 4 (two extensions, one naming a node of the other in a plain field) and of the other extension fixture of the suite."""
     host = clone(_stage4(stages).host if subject is LIFE else _example(stages), tmp_path / "host")
     x = Expectations(f"stage 9 ({mistake.__name__}, {subject.name})")
     wanted = mistake(host, subject, x)

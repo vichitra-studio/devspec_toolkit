@@ -8,65 +8,56 @@
       "channel_id": "chan-reset-mail",
       "name": "Reset mail channel",
       "sender_address": "no-reply@accounts.example",
-      "retry_limit": 3,
+      "retry_limit": 5,
       "derives_from": [
         "seed-accounts"
       ],
       "relies_on": [
         "tp-mailrelay"
+      ],
+      "delivery_rules": [
+        {
+          "rule_id": "dr-one-link-per-request",
+          "statement": "Each reset request sends exactly one mail, and that mail carries exactly one reset link.",
+          "derives_from": [
+            "fr-password-reset-request"
+          ],
+          "token_policy": "pol-reset-token-validity",
+          "verified_by": [
+            "job-contract-tests"
+          ]
+        },
+        {
+          "rule_id": "dr-link-lifetime-stated",
+          "statement": "The mail states how long the link works, and the stated time equals the lifetime of the token.",
+          "derives_from": [
+            "fr-password-reset-request"
+          ],
+          "token_policy": "pol-reset-token-validity",
+          "verified_by": [
+            "job-contract-tests"
+          ]
+        },
+        {
+          "rule_id": "dr-no-token-outside-link",
+          "statement": "The token appears in the link of the mail and nowhere else: not in the subject, not in a header.",
+          "scope": "later",
+          "scope_reason": "The mail renderer is not chosen yet; the rule waits for the task that builds it.",
+          "derives_from": [
+            "fr-password-reset-request"
+          ],
+          "token_policy": "pol-reset-token-validity",
+          "verified_by": [
+            "job-contract-tests"
+          ]
+        }
       ]
     }
   ],
-  "delivery_rules": [
+  "templates": [
     {
-      "rule_id": "dr-one-link-per-request",
-      "statement": "Each reset request sends exactly one mail, and that mail carries exactly one reset link.",
-      "derives_from": [
-        "fr-password-reset-request"
-      ],
-      "part_of": [
-        "chan-reset-mail"
-      ],
-      "relies_on": [
-        "pol-reset-token-validity"
-      ],
-      "verified_by": [
-        "job-contract-tests"
-      ]
-    },
-    {
-      "rule_id": "dr-link-lifetime-stated",
-      "statement": "The mail states how long the link works, and the stated time equals the lifetime of the token.",
-      "derives_from": [
-        "fr-password-reset-request"
-      ],
-      "part_of": [
-        "chan-reset-mail"
-      ],
-      "relies_on": [
-        "pol-reset-token-validity"
-      ],
-      "verified_by": [
-        "job-contract-tests"
-      ]
-    },
-    {
-      "rule_id": "dr-no-token-outside-link",
-      "statement": "The token appears in the link of the mail and nowhere else: not in the subject, not in a header.",
-      "scope": "later",
-      "scope_reason": "The mail renderer is not chosen yet; the rule waits for the task that builds it.",
-      "derives_from": [
-        "fr-password-reset-request"
-      ],
-      "part_of": [
-        "chan-reset-mail"
-      ],
-      "relies_on": [
-        "pol-reset-token-validity"
-      ],
-      "verified_by": [
-        "job-contract-tests"
-      ]
+      "name": "password-reset-link",
+      "subject": "Reset your password"
     }
   ],
   "content_checks": [

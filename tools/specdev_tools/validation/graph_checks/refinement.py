@@ -21,7 +21,7 @@ from specdev_tools.trace.history import contained
 
 from .codes import VERIFIER_DOES_NOT_VERIFY_REFINED
 from .context import GraphCheckContext, Mode
-from specdev_tools.graph.names import JOB, MITIGATED_BY, REALISES, REFINES, RULE, TASK_CRITERION, VERIFIED_BY, VERIFIES, link_targets
+from specdev_tools.graph.names import JOB, MITIGATED_BY, REALISES, REFINES, RULE, TASK_CRITERION, VERIFIED_BY, VERIFIER_ROLE, VERIFIES, link_targets
 
 
 def _ancestors(graph: Graph, node: Node) -> set[str]:
@@ -92,12 +92,15 @@ def check_refinement(ctx: GraphCheckContext, mode: Mode) -> list[SpecError]:
         if criterion.kind != TASK_CRITERION or criterion.id in historical:
             continue
         for target, obligation in _refined_unverified(ctx, criterion):
-            findings.append(ctx.finding(VERIFIER_DOES_NOT_VERIFY_REFINED, criterion, _message(ctx.graph, criterion, obligation), target=link_target(REFINES, target)))
+            findings.append(ctx.finding(VERIFIER_DOES_NOT_VERIFY_REFINED, criterion, uncovered_words(ctx.graph, criterion, obligation), target=link_target(REFINES, target)))
     return findings
 
 
-def _message(graph: Graph, criterion: Node, obligation: Node) -> str:
-    """The text of E745, with the way out that works for *obligation*: a verifier that verifies it, or, for an obligation of an extension, its own ``verified_by``."""
+def uncovered_words(graph: Graph, criterion: Node, obligation: Node) -> str:
+    """Why no verifier *criterion* lists can prove the *obligation* it refines, with the way out that works for *obligation*: a verifier that verifies it, or, for an obligation of an extension, its own ``verified_by``.
+
+    The text of E745, and of the E348 the proof of *criterion* gives for the same pair (``proof.proof``): one cause, one wording.
+    """
     start = f"task criterion {criterion.id} refines {obligation.id} but "
     naming = verifier_naming(graph, obligation)
     if naming is None:
@@ -106,9 +109,11 @@ def _message(graph: Graph, criterion: Node, obligation: Node) -> str:
             f"verifies {obligation.id}, a node that contains it or a node it contains (for a threat or an edge case: one of its mitigations or a verifier of one); add a verifier that does"
         )
     if naming == NAMED_IN_LINK:
+        named = _named_verifiers(graph, obligation)
+        listing = f"list in verified_by of {criterion.id} a verifier that {obligation.id} names ({', '.join(named)}), or " if named else ""
         return (
-            f"{start}none of its verifiers ({_listed(graph, criterion)}) is named in verified_by of {obligation.id}; list in verified_by of {criterion.id} "
-            f"a verifier that {obligation.id} names ({_listed(graph, obligation)}), or add a verifier of {criterion.id} to verified_by of {obligation.id}"
+            f"{start}none of its verifiers ({_listed(graph, criterion)}) is named in verified_by of {obligation.id}; "
+            f"{listing}add a verifier of {criterion.id} to verified_by of {obligation.id}"
         )
     return (
         f"{start}no verifier can prove a {obligation.kind}: the kind declares no verified_by link; declare a verified_by link to a fixture or a job "
@@ -118,3 +123,8 @@ def _message(graph: Graph, criterion: Node, obligation: Node) -> str:
 
 def _listed(graph: Graph, holder: Node) -> str:
     return ", ".join(link_targets(graph, holder, VERIFIED_BY)) or "none listed"
+
+
+def _named_verifiers(graph: Graph, obligation: Node) -> list[str]:
+    """The ids *obligation* names in ``verified_by`` that are verifiers (a fixture, a job): those a criterion may list; a node of another kind or a dangling id is the resolver's finding."""
+    return [name for name in link_targets(graph, obligation, VERIFIED_BY) if (found := graph.find(name)) is not None and found.role == VERIFIER_ROLE]

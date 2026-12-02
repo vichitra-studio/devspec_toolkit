@@ -12,9 +12,7 @@
       "derives_from": [
         "identity-service"
       ],
-      "relies_on": [
-        "secret-reset-token-signing-key"
-      ]
+      "signing_secret": "secret-reset-token-signing-key"
     }
   ],
   "policies": [
@@ -25,9 +23,7 @@
       "derives_from": [
         "fr-password-reset"
       ],
-      "relies_on": [
-        "key-reset-token-signing"
-      ],
+      "signing_key": "key-reset-token-signing",
       "verified_by": [
         "fix-password-reset-expired-token",
         "fix-password-reset-reused-token"

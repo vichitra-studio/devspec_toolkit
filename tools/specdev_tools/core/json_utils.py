@@ -20,6 +20,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -882,7 +883,7 @@ def _apply_batch_item(
     """Apply one item of a batch file to the JSON text *content* of the file *location*.
 
     An ``insert`` into a target the file does not hold yet creates the array when the schema of the file declares one
-    there, and is refused in the words of ``json insert`` otherwise (``_creates_declared_array``).  Returns ``(verb, path, new_content, match count)`` (the count is None for an insert).  Raises ``JsonUtilsError("batch item <i> (<op> <path>): <reason>")`` for a
+    there, and is refused in the words of ``json insert`` otherwise (``creates_declared_array``).  Returns ``(verb, path, new_content, match count)`` (the count is None for an insert).  Raises ``JsonUtilsError("batch item <i> (<op> <path>): <reason>")`` for a
     malformed item, a selector that matches nothing or a failing jq filter.
     """
     op = item.get("op") if isinstance(item, dict) else None
@@ -906,7 +907,7 @@ def _apply_batch_item(
                 content, path, location, lambda: patch_text(content, path, value, True), existing_only=False,
             )
         else:
-            create = _creates_declared_array(location, content, path, repo_root)
+            create = creates_declared_array(location, content, path, value, True, repo_root)
             new_content, count = insert_text(content, path, value, True, create=create), None
         return _BATCH_VERBS[op], path, new_content, count
     except JsonUtilsError as error:
@@ -995,8 +996,8 @@ def json_insert(
     (the normal path applies; WS1 validation then enforces the existing schema).
 
     A target the file does not hold yet (absent, so ``null``) becomes ``[value]`` when the schema of the file declares
-    an array there (``_creates_declared_array``), as ``json insert --id`` does; any other absent target is refused in
-    words that say the schema declares no array there.
+    an array there (``creates_declared_array``), as ``json insert --id`` does; any other absent target is refused in
+    words that name the way that works.
     """
     # --- ORDERING IS LOAD-BEARING ---
     # ``_check_file`` is normally the first statement and raises ``File not found``
@@ -1014,7 +1015,7 @@ def json_insert(
         with open(file_path, 'r', encoding='utf-8') as f:
             content = f.read()
 
-    create = using_seed or _creates_declared_array(file_path, content, path_selector, repo_root)
+    create = using_seed or creates_declared_array(file_path, content, path_selector, value, is_json, repo_root)
     new_content = insert_text(content, path_selector, value, is_json, create=create)
 
     if validate:
@@ -1040,13 +1041,32 @@ def json_insert(
 _TARGET_TYPES = '[({sel}) | type]'
 
 
-def _creates_declared_array(file_path: str, content: str, path_selector: str, repo_root: Optional[str]) -> bool:
-    """Whether the insert at *path_selector* into *file_path* (its text *content*) creates the array it inserts into.
+def creates_declared_array(
+    file_path: str,
+    content: str,
+    path_selector: str,
+    value: str,
+    is_json: bool = True,
+    repo_root: Optional[str] = None,
+    *,
+    spec_root: Optional[str] = None,
+    absent: Optional[str] = None,
+    patch: Optional[str] = None,
+    node_path: Optional[str] = None,
+) -> bool:
+    """Whether the insert of *value* at *path_selector* into *file_path* (its text *content*) creates the array it inserts into.
 
+    The one decision of ``json insert`` by path, of an insert op of ``json patch --batch`` and of ``json insert --id``.
     Decided from the file and its schema before the insert runs: when no target is absent (``null``) nothing is
     created and the insert goes on as it always did; when one is, the schema of the file must declare an array at
-    *path_selector* (``json_schema_discovery``), else the insert is refused (``JsonUtilsError``) in words that say so.
-    A selector whose targets cannot be read is left to the insert, which reports it.
+    *path_selector* (``json_schema_discovery``, with *spec_root* the spec folder of an extension file), else the insert
+    is refused (``JsonUtilsError``).  The words name the way that works: ``json patch`` (*patch*, the command without
+    its value) when the schema declares the field as something else, or accepts it created; when the schema refuses
+    the field there, ``json patch`` would be refused the same way, so the words quote the schema's refusal and say
+    where the field is declared (``_way_to_declare``).  *absent* is the opening of the words (``<path> is not in
+    <file>`` by default).  *node_path* is the path of the node in the file when the insert names a field of a node
+    (``json insert --id``): the words then name the field and the schema's refusal relative to the node, as the author
+    named them.  A selector whose targets cannot be read is left to the insert, which reports it.
     """
     _require_valid_filter(path_selector)
     try:
@@ -1058,15 +1078,67 @@ def _creates_declared_array(file_path: str, content: str, path_selector: str, re
     if not _count_targets(content, path_selector, existing_only=False):
         return False  # a path through an index past the end of an array is no place: jq would pad the array with nulls
     try:
-        found = json.loads(json_schema_discovery(file_path, path_selector, repo_root) or "{}")
+        found = json.loads(json_schema_discovery(file_path, path_selector, repo_root, spec_root) or "{}")
     except (JsonUtilsError, ValueError):
         found = {}
-    if isinstance(found, dict) and "error" not in found and found.get("type") == "array":
+    declared = isinstance(found, dict) and bool(found) and "error" not in found
+    if declared and found.get("type") == "array":
         return True
+    opening = absent or f"{path_selector} is not in {file_path}"
+    shown = path_selector.removeprefix(node_path) if node_path else path_selector
+    refusal = None if declared else _refusal_of_created(file_path, content, path_selector, value, is_json, repo_root, spec_root)
+    if refusal is None:
+        raise JsonUtilsError(
+            f"{opening} and the schema of the file does not declare {shown} as an array, so there is nothing to "
+            f"insert into; set the field with `{patch or f'specdev json patch {shlex.quote(file_path)} {shlex.quote(path_selector)}'} <value>`"
+        )
     raise JsonUtilsError(
-        f"{path_selector} is not in {file_path} and the schema of the file does not declare {path_selector} as an array, "
-        f"so there is nothing to insert into; set the field with `specdev json patch {file_path} {path_selector} <value>`"
+        f"{opening} and the schema of the file does not declare {shown}, so it cannot be added: `json patch` is refused "
+        f"the same way ({'; '.join(_relative_to(refusal, node_path))}); {_way_to_declare(content)}"
     )
+
+
+def _refusal_of_created(
+    file_path: str, content: str, path_selector: str, value: str, is_json: bool, repo_root: Optional[str], spec_root: Optional[str],
+) -> Optional[list[str]]:
+    """The schema's refusal, one line per violation, of the file with *path_selector* created as ``[value]`` (what a
+    ``json patch`` of that array writes); ``None`` when the schema accepts it."""
+    try:
+        created = insert_text(content, path_selector, value, is_json, create=True)
+        check_edit(file_path, content, created, repo_root, spec_root=spec_root)
+    except JsonUtilsError as error:
+        return [line.strip() for line in str(error).splitlines()[1:] if line.strip()] or [str(error)]
+    return None
+
+
+def _relative_to(violations: list[str], node_path: Optional[str]) -> list[str]:
+    """*violations* (``path <p>: <words>``) named relative to the node at *node_path*: those at the node lose the path,
+    those below it keep the rest of it, and those above it (what the refusal inside the node also breaks around it) are
+    left out; all of them, as they are, when there is no node or none is at or below it."""
+    if not node_path:
+        return violations
+    inside: list[str] = []
+    for line in violations:
+        where, sep, words = line.partition(": ")
+        path = where.removeprefix("path ")
+        if not sep or not where.startswith("path ") or not (path == node_path or path.startswith((node_path + ".", node_path + "["))):
+            continue
+        rest = path.removeprefix(node_path)
+        inside.append(f"path {rest}: {words}" if rest else words)
+    return inside or violations
+
+
+def _way_to_declare(content: str) -> str:
+    """Where a field the schema of the file (its text *content*) refuses is declared: the schema file of an extension,
+    which its author writes, or, for any other file, the toolkit's schema, whose fields ``json schema`` lists."""
+    try:
+        uri = json.loads(content).get("$schema")
+    except (ValueError, AttributeError):
+        uri = None
+    place = schema_place_of(uri) if isinstance(uri, str) else None
+    if place is not None:
+        return f"declare it in {place} (the schema file of this extension, in the spec folder) first, then insert again"
+    return "the schema of this file is the toolkit's: `specdev json schema <file> <path>` lists the fields it declares there"
 
 
 def json_delete(
