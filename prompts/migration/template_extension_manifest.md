@@ -13,14 +13,14 @@
 
 No script or proposer writes an item of its own for step 13; the items below and the step's check are the pass. A manifest whose `extension_decision.status` is `none-required` needs nothing more.
 
-A manifest that declares extensions is left as it was by `apply`, and the step's check (step 7 of the procedure) reports each entry until three things are done. The steps a person follows are in `docs/developers/workflows/workflow_migrate_1_2_0.md` ("Step 13: the files and the links of an extension"):
+A manifest that declares extensions is left as it was by `apply`, and the step's check (step 7 of the procedure) reports each entry until the four moves of that workflow are done (the rows below). The steps a person follows are in `docs/developers/workflows/workflow_migrate_1_2_0.md` ("Step 13: the files and the links of an extension"):
 
 | The check prints | What it asks | Answer with |
 |---|---|---|
 | E520 `'justified_by' is a required property` | The entry lists no node that makes the extension necessary | `specdev json patch --id <extension-id> .justified_by '["<node-id>"]'` (a component, third party, capability, FR or NFR; `specdev node candidates --kind extension --field justified_by` lists them). The `prose-ids` item of the entry lists the ids its `justification` names |
 | E752 on the `justification` of the entry | The text names a node id | Once the id is in `justified_by`, reword the text to name no id: `specdev json patch --id <extension-id> .justification '"<new text>"'` |
-| E520 `Extension '<extension-id>' has no schema`, `has no file` | An entry has two files in `spec/extensions/`: its schema file and its data file | A data file of the 1.1.1 place (`spec/ext_NN_<topic>.json`) is moved to `spec/extensions/` by the operator. The schema file is written as `prompts/prompt_13_extension_manifest.md` says (The Files Of An Extension); a data file that does not exist yet is created with `specdev step create 13 <extension-id> --from <draft> --repo-root ./devspec_toolkit --spec-root ./spec --git-root .` |
-| W630 for a data file | An open item of the data file is now counted (E631 at the merge check) | Apply its answer, then `specdev json delete --id <item-id>` |
+| E520 `Extension '<extension-id>' has no schema`, `has no file` | An entry has two files in `spec/extensions/`: its schema file and its data file | A data file of the 1.1.1 place (`spec/ext_NN_<topic>.json`) is moved to `spec/extensions/` by the operator (`mkdir -p spec/extensions` first: a 1.1.1 host has no such folder), and so is a schema file kept beside it (`spec/ext_NN_<topic>.schema.json`, its `"$id"` then set to `vc:ext-NN-<topic>`: the check names only the place it expects). A schema file that does not exist is written as `prompts/prompt_13_extension_manifest.md` says (The Files Of An Extension); a data file that does not exist yet is created with `specdev step create 13 <extension-id> --from <draft> --repo-root ./devspec_toolkit --spec-root ./spec --git-root .` |
+| W630 for a data file (`1 legacy open item in extensions/ext_NN_<topic>.json (ambiguities)`); once the schema declares the list, E520 `ambiguities/0: 'about' is a required property` and `Additional properties are not allowed` for an item of the 1.1.1 shape | An open item of the data file is now counted (E631 at the merge check) | Apply its answer, then `specdev json delete --id <item-id>` |
 
 ### Items any step can carry
 

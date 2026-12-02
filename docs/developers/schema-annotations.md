@@ -28,7 +28,7 @@ Declares that each item of an array, or each value of a map, is a graph node.
 |---|---|
 | `kinds` | Required. Non-empty array of kind names, or the literal `"*"`. `"*"` is meant only for `replaces`, `removes` and `about`; the lint does not check which verb uses it. A field whose `kinds` is `"*"`, or whose verb is `about`, must reference `vc:core:graph#nodeId`. |
 | `required` | Required boolean. |
-| `built` | Optional boolean, default false. |
+| `built` | Optional boolean, default false. In an extension schema a `derives_from` link carries built whatever this key says (the verb carries it, design 4.4); on another verb the key is read as written. |
 | `same_step_kinds` | Optional array, a subset of `kinds` that may be held in the same step. |
 | `additional_kinds` | Optional array, a subset of `kinds` that the field accepts in addition to the others. When the link is required, a value that holds only targets of these kinds does not satisfy it (E701). A target that cannot be found is looked for in the steps of the other kinds (the two special forms of E700). Used for a seed listed beside a node's upstream link. |
 | `roles` | Optional array of roles. The field accepts, in addition to `kinds`, every kind of these roles that a host declares in its extension schemas (step 13). A kind of the toolkit is never added by role: the toolkit lists its own kinds in `kinds`. Used by `refines` of a task criterion (`["obligation-system"]`), which is how a criterion refines an obligation of an extension. |
@@ -85,15 +85,18 @@ The lint below runs on an extension schema too. An extension schema that breaks 
 in one E520 that lists every line, each with the schema file and the JSON pointer; no kind of any extension is
 loaded until all are corrected. The lines, copied from runs on copies of the example:
 
-- `/properties/tables: an extension kind may not take the role 'verifier'; the roles of an extension kind are context and obligation-system`
-- `/properties/tables: an extension kind may not set 'step': its step is 13 and its nodes are in the data file of the extension`
-- `/properties/datastores: the id property 'datastore_id' of the extension kind 'datastore' is not in `required` of its item; an item with no 'datastore_id' would be no node and no check would say so: add it to `required``
-- `/properties/tables: the contract of the extension kind 'table' names its id property 'table_id'; the id is not part of the text of a node`
-- `/properties/tables: the contract of the extension kind 'table' names 'scope', which is no property of its item; an edit of a node is seen through its contract fields`
+- `extensions/ext_01_database.schema.json /properties/datastores/items/properties/tables: an extension kind may not take the role 'verifier'; the roles of an extension kind are context and obligation-system`
+- `extensions/ext_01_database.schema.json /properties/datastores/items/properties/tables: an extension kind may not set 'step': its step is 13 and its nodes are in the data file of the extension`
+- `` extensions/ext_01_database.schema.json /properties/datastores: the id property 'datastore_id' of the extension kind 'datastore' is not in `required` of its item; an item with no 'datastore_id' would be no node and no check would say so: add it to `required` ``
+- `extensions/ext_01_database.schema.json /properties/datastores/items/properties/tables: the contract of the extension kind 'table' names its id property 'table_id'; the id is not part of the text of a node`
+- `extensions/ext_01_database.schema.json /properties/datastores/items/properties/tables: the contract of the extension kind 'table' names 'owner_team', which is no property of its item; an edit of a node is seen through its contract fields`
 - `.fixtures: reaches by $ref the x-node of the toolkit kind 'fixture' (schema/08_fixtures.schema.json /properties/fixtures); the nodes of kind fixture live in the file of step 08, and an extension file holds the kinds an extension schema declares: declare a kind of the extension for these items, or name the nodes of the toolkit by id in a link field`
 - `ANNOT-02 kind 'rule' is declared at more than one site: schema/10_governance.schema.json /allOf/1/properties/rules, extensions/ext_01_database.schema.json /properties/datastores`
-- `ANNOT-07 extensions/ext_01_database.schema.json /properties/tables/items/properties/verified_by: x-link kind 'nosuch' is not a declared kind`
+- `ANNOT-07 extensions/ext_01_database.schema.json /properties/datastores/items/properties/tables/items/properties/verified_by: x-link kind 'nosuch' is not a declared kind`
 - `ANNOT-08 extensions/ext_01_database.schema.json /properties/datastores: item of 'datastore' must declare lifecycle as $ref vc:core:graph#lifecycle`
+- `extensions/ext_01_database.schema.json /properties/datastores/items/properties/tables/items/properties/verified_by: the x-link verified_by names the kind 'fr', which is no verifier: verified_by names what proves the item, and the kinds that prove are the verifiers fixture and job` (for several kinds `names the kinds 'fr' and 'api', which are no verifiers: ...`; for `"*"` `names any kind ('*'), and not every kind is a verifier: ...`)
+- `extensions/ext_01_database.schema.json /properties/datastores/items/properties/tables/items/properties/part_of: the x-link part_of names the kind 'datastore', which is no third party: part_of bundles third parties, and a field name never changes meaning; to hold the nodes of an extension in another of its nodes, nest their items in its item; to name a node this one depends on, keep a plain field with no x-link` (for `relies_on`: `the x-link relies_on names the kind 'fr', which is no third party: relies_on names a third party the behaviour depends on, and a field name never changes meaning; ...`; for several kinds `names the kinds 'datastore' and 'fr', which are no third parties: ...`; for `"*"` `names any kind ('*'), and not every kind is a third party: ...`; a kind no schema declares is ANNOT-07's line)
+- `ANNOT-05 extensions/ext_01_database.schema.json /properties/datastores/items/properties/tables/items/properties/columns/items/properties/constrains: x-link field 'constrains' does not sit on a node item: an x-link is a property of the item an x-node declares, and no link is read from a property of an object or array further down the item`
 
 Nothing of an extension schema enters the registry files of the toolkit: `registry-generate` does not read it.
 
@@ -120,7 +123,7 @@ All outputs are byte-deterministic. A toolkit with no `x-node` / `x-link` annota
 | ANNOT-01 | An `x-node` or `x-link` value does not validate against `vc:core:graph`. |
 | ANNOT-02 | A kind is not kebab-case, or one kind is declared at more than one site. |
 | ANNOT-03 | The node's items schema is missing, the id property is missing or not a string, or a `map_keyed` node lacks `additionalProperties`. |
-| ANNOT-05 | An `x-link` field name is not a link verb, is not an array whose items `$ref` is `vc:core:atoms#kebabId`, `vc:core:atoms#screamingSnakeId` or `vc:core:graph#nodeId`, or does not sit on a node item; or a `"*"` or `about` field whose items do not `$ref` `vc:core:graph#nodeId`. |
+| ANNOT-05 | An `x-link` field name is not a link verb, is not an array whose items `$ref` is `vc:core:atoms#kebabId`, `vc:core:atoms#screamingSnakeId` or `vc:core:graph#nodeId`, or does not sit on a node item (a property of the item an `x-node` declares: an `x-link` on a property of an object or array further down the item is refused, `... x-link field 'constrains' does not sit on a node item: an x-link is a property of the item an x-node declares, and no link is read from a property of an object or array further down the item`); or a `"*"` or `about` field whose items do not `$ref` `vc:core:graph#nodeId`. |
 | ANNOT-07 | An `x-link` kind (or a `same_step_kinds` or `additional_kinds` entry) is not a declared kind or not in `kinds`. |
 | ANNOT-08 | A node item lacks `lifecycle` as `$ref vc:core:graph#lifecycle`; an obligation item lacks `scope`, `scope_reason` or the `scopeReasonRule` in its `allOf`. `top_of_graph` kinds and role `record` kinds are exempt from `lifecycle`, `scope` and `scope_reason`. |
 | ANNOT-20 | The derived step graph has a cycle (raised by the step-order derivation). |

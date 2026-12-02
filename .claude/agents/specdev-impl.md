@@ -31,7 +31,8 @@ Bash surface is restricted to these subcommand families only:
 |---|---|---|
 | `specdev step create <NN> --from <draft>` | author | Write the whole artifact of step NN from a draft file; refuses a step that already has a file |
 | `specdev step create 13 <extension-id> --from <draft> --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author, author-extend | Step 13 only: create the data file `spec/extensions/ext_NN_<topic>.json` of an extension the manifest declares; E767 when the entry or its schema file is missing, or the data file exists |
-| `specdev json insert spec/extensions/ext_NN_<topic>.json '<section-path>' '<item>' --repo-root <toolkit>` | author-extend, fix | Step 13 only: a NEW item at the top of an extension data file (no id form adds one) |
+| `specdev json insert --step 13 '.<section>' '<item>' --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author-extend, fix | Step 13 only: a NEW item at the top of an extension data file: the tool finds the one data file whose schema declares the section, inserts the item and writes the lock entries of its links |
+| `specdev json insert spec/extensions/ext_NN_<topic>.json '<section-path>' '<item>' --repo-root <toolkit>` | author-extend, fix | Step 13 only: the same by path, when the `--step 13` form is refused because two data files declare the section (the refusal prints this command for each); then `attest` the new item |
 | `specdev json patch spec/13_extension_manifest.json --batch <ops-file> --repo-root <toolkit>` | author-extend | Step 13 only: the first entry of a manifest whose status is `none-required` (status, rationale and entry in one write) |
 | `specdev attest <node-id> --yes --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author-extend, fix | Step 13 only: write the lock entries of a node written by one of the two path forms above; run it when the step gate prints E761 for that node |
 | `specdev json patch --id <node-id> '<field-path>' '<value>'` | all | Replace a field of the node with that id |
@@ -212,9 +213,16 @@ line of the invocation prompt. This agent reads it and branches.
    ```
 8. If the gate blocks on errors owned by step NN, fix them with
    `specdev json patch/insert/delete --id <node-id>` and re-run the gate. Step 13: a finding
-   whose text names `extensions/ext_NN_<topic>.schema.json` is corrected in that schema file
-   with Edit (the E520 that begins `the extension schemas of the spec folder` lists one line
-   per place, each with its JSON pointer), then the gate is run again. Do not return
+   about an extension's files is corrected as the findings table of
+   `devspec_toolkit/docs/developers/extension_schemas.md` says for that finding, and only so:
+   a finding about the schema itself (the E520 that begins `the extension schemas of the spec
+   folder`, one line per place with its JSON pointer; a definition that refers to itself; a
+   `"$ref"` that resolves to nothing) is corrected in that schema file with Edit; a file that is
+   missing (`has no schema`, `has no file`) is written with Write; a data file left at the top of
+   `spec/` (`where 1.1.1 kept it`) is moved, not edited, to the place the finding names
+   (`mkdir -p spec/extensions && git mv spec/<file> spec/extensions/<file>`); an E320 (a section that is not a property of
+   the schema) is corrected in the schema or in the entry, as the table says. Then the gate is
+   run again. Do not return
    until the gate is clean for step NN (it does not block on upstream debt or on findings
    that a later step owns; those are reported as pending).
 9. Return structured summary (see Return contract below).
@@ -321,21 +329,35 @@ artifact, preserving all existing content.
    ```
    Step 13: what `intent` adds decides the command.
    - A new extension: `specdev json insert --step 13 '.extensions' '<entry>'`, then steps 6a.1 and
-     6a.2 of author mode for that entry. When the insert prints
-     `path .extensions: has more items than the schema allows`, the manifest says `none-required`:
-     write `.specdev/drafts/step_13_ops.json` (a `patch` of `.extension_decision.status` to
-     `"extensions-required"`, a `patch` of `.extension_decision.rationale`, an `insert` of the
-     entry into `.extensions`, an `insert` of its governance label into `.canonical_refs_used`),
-     run `specdev json patch spec/13_extension_manifest.json --batch .specdev/drafts/step_13_ops.json --repo-root ./devspec_toolkit`,
-     then `specdev attest <extension-id> --yes --repo-root ./devspec_toolkit --spec-root ./spec --git-root .`.
+     6a.2 of author mode for that entry. The entry carries its own `extension_id`
+     (`ext-NN-<topic>`): none is minted, and an entry without one is refused (`E767 the new
+     extension has no extension_id`). When the insert is refused with a message that begins
+     `E767 the decision of 13_extension_manifest.json is none-required`, the manifest allows no
+     entry yet and nothing was written: write the line of the message that begins `[{` (the
+     operations) into `.specdev/drafts/step_13_ops.json`, replacing
+     `<why the project needs this extension>` with the rationale from `intent` (at least 40
+     characters), then run the two commands the message prints after `then run`
+     (`specdev json patch ... --batch <ops-file>`, with the draft's path as `<ops-file>`, then
+     `specdev attest <extension-id> --yes ...`), exactly as printed, from the host root.
+   - Removing an extension: `specdev json delete --id <extension-id> --repo-root ./devspec_toolkit --spec-root ./spec --git-root .`.
+     When it is the last entry, the delete is refused with a message that begins
+     `E767 the decision of 13_extension_manifest.json is extensions-required` and nothing was
+     written: write the line that begins `[{` into `.specdev/drafts/step_13_ops.json`, replacing
+     `<why no domain needs an extension now>` with the rationale from `intent` (at least 40
+     characters), then run the three commands the message prints after `then run`, in order and
+     exactly as printed (`specdev json patch ... --batch <ops-file>`, `git rm` of the extension's two
+     files, `specdev attest --prune ...`).
    - A new item at the top of a data file (`insert_pointer` names a section of
      `spec/extensions/ext_NN_<topic>.json`):
-     `specdev json insert spec/extensions/ext_NN_<topic>.json '<section-path>' '<item>' --repo-root ./devspec_toolkit`,
-     then `specdev attest <new-id> --yes --repo-root ./devspec_toolkit --spec-root ./spec --git-root .`.
+     `specdev json insert --step 13 '.<section>' '<item>' --repo-root ./devspec_toolkit --spec-root ./spec --git-root .`
+     (it writes the lock entries). When it is refused because two data files declare the section,
+     run the by-path command the refusal prints for the file `intent` names, then
+     `specdev attest <new-id> --yes --repo-root ./devspec_toolkit --spec-root ./spec --git-root .`.
    - A new item nested in an item, or a new value of a field of an item: `specdev json insert --id`
      or `specdev json patch --id`, as for any node.
    - A field or a kind the schema file does not declare (the write prints
-     `Additional properties are not allowed`): Edit the schema file first, run the step gate, then write the item.
+     `properties are not allowed`, or says `declare it in extensions/`): Edit the schema file
+     first, run the step gate, then write the item.
 
    Relations are written as link fields, not as ids in prose (the id-in-prose check is an
    error owned by the node's step).

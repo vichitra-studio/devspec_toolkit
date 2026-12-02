@@ -2507,8 +2507,8 @@ changes:
       vc:ext-NN-<topic>) and ext_NN_<topic>.json (its data, $schema the same
       URI). An entry with no schema file or no data file is E520, and so is a
       JSON file of that folder that no entry declares. A data file left at
-      the 1.1.1 place (spec/ext_NN_<topic>.json) is E520 schema_uri_mismatch
-      with the place to move it to. justified_by lists at least one
+      the 1.1.1 place (spec/ext_NN_<topic>.json) is the one step-13 E520 of
+      its entry, naming the move. justified_by lists at least one
       component, third party, capability, FR or NFR that makes the extension
       necessary: specdev align apply --auto leaves the entry as it was,
       specdev spec-check --step 13 reports it ('justified_by' is a required
@@ -3277,6 +3277,132 @@ changes:
       and E110 canon-accept commands name the folders as seen from the host
       root. W614 is not given for an extension file, and for a host file no
       toolkit schema judges it says what a host can do.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      The delete of the last entry of a manifest whose decision is
+      extensions-required (specdev json delete --id <extension-id>) is
+      refused with E767 and nothing written: the words say why and print the
+      one json patch --batch that sets the decision to none-required, its
+      rationale, no entry and the labels the rest of the manifest uses, then
+      the git rm of the extension's files and specdev attest --prune, with
+      the roots as named from the host root.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      The first entry of a none-required manifest: the operations the E767
+      prints are checked against the schema first, so an entry the schema
+      refuses is refused in the schema's words and no operation is printed;
+      the words name the length the rationale needs.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      specdev json insert --step makes no id for a new item when the id it
+      would make does not match the pattern the schema sets on the id field:
+      the insert is refused naming the pattern (for an entry of the
+      manifest, ext-NN-<topic> and the two files the id names).
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      specdev json insert into a field the file does not hold and its schema
+      does not declare (by path, by id, as an insert op of --batch): when
+      the schema refuses the field, the words quote that refusal and say
+      where the field is declared (the schema file of an extension), and no
+      longer send the author to a json patch that is refused the same way.
+      The by-path and by-id forms decide it in one function.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      The extension schemas are read through one $ref resolver, the one the
+      validator uses: an x-node reached by a percent-encoded pointer, under a
+      nested $id or by a relative $ref under one stays a kind with its nodes,
+      and a required_schema_sections name declared through a $ref chain into
+      another extension is no longer reported as missing (E320).
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      An extension schema is refused (one step-13 E520 on the file) when a
+      $id inside it takes the URI of a toolkit schema, of another schema of
+      the folder or of the file itself; when its $ref reaches a refused
+      schema of the folder (the words name that file); when it is nested too
+      deep to be read; when a $dynamicRef resolves to nothing or closes an
+      in-place loop; and when a $ref into a JSON Schema meta-schema names
+      nothing. The refusal of a $ref to nothing names the keyword written and
+      counts the others in agreement.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      The step-13 findings about an entry of the manifest name the manifest
+      relative to the spec folder (13_extension_manifest.json: Extension ...)
+      in spec-check, the step gate, validate-all and validate (DEVSPEC-345).
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      A declared extension whose schema file is missing gives one finding in
+      spec-check and validate-all, the entry's E520 has no schema (a step-13
+      finding on 13_extension_manifest.json); its data
+      file no longer also gets E520 schema_not_found there. specdev validate
+      on the data file alone still says schema_not_found.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      The E520 of the extension schemas lists an x-link on a property of an
+      object or array below the item (ANNOT-05), whose ids were never read,
+      and a verified_by whose kinds name a kind that is no verifier (only
+      fixture and job prove). A host derives_from carries built whatever its
+      x-link says, as the verb does in the toolkit. The id property of an
+      item is read through allOf at any depth.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      The E520 of the extension schemas lists an x-link relies_on or part_of
+      whose kinds name a declared kind other than third-party (or "*"): those verbs
+      name third parties, as in the toolkit. The nodes of an extension held
+      in another of its nodes are nested in its item; a node another depends
+      on is named in a plain field with no x-link.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      E348 (and E811 at the close gate) for a task criterion whose listed
+      verifiers stand and none of which can prove a node it refines gives
+      the words of E745 for that pair, not that the node has no verifier.
+      E745 for an extension obligation lists, as verifiers to copy, only the
+      fixtures and jobs the obligation names in verified_by; when it names
+      none, it gives only the way out that applies (add a verifier of the
+      criterion to verified_by of the obligation).
     breaking: false
     migration:
       action: none
