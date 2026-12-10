@@ -46,7 +46,7 @@ from specdev_tools.graph.diff import diff_snapshots
 from specdev_tools.graph.gitview import GitViewError, Snapshot, default_base_ref, load_snapshot_at, spec_path_in_repo
 from specdev_tools.graph.kinds import RECORD_ROLE, SEED_KIND, KindDecl
 from specdev_tools.graph.model import DEPRECATED, NOT_APPLICABLE, Graph, Node, article, collapse_whitespace
-from specdev_tools.graph.names import ABOUT, OBLIGATION_ROLES
+from specdev_tools.graph.names import ABOUT, CONSTRAINS, OBLIGATION_ROLES
 from specdev_tools.graph.queries import milestone_of, own_content
 
 START = "start"
@@ -403,6 +403,16 @@ def _with_obligations(section: Section, roles: frozenset[str], graph: Graph, kin
     return replace(section, roles=roles, hops=tuple(widened(hop) for hop in section.hops), kinds=section.kinds | kinds | holders)
 
 
+def _with_constraining(section: Section, kinds: frozenset[str]) -> Section:
+    """*section* with the host context *kinds* that hold a ``constrains`` link admitted by each ``in`` hop of that verb: a
+    context node of an extension that states a rule over a node of the pack is among its constraints, as an invariant or
+    an NFR that constrains the node is (design, "Context packs": constraints; a field name never changes meaning)."""
+    if not any(hop.direction == IN and hop.verb == CONSTRAINS and hop.kinds for hop in section.hops):
+        return section
+    hops = tuple(replace(hop, kinds=hop.kinds | kinds) if hop.direction == IN and hop.verb == CONSTRAINS and hop.kinds else hop for hop in section.hops)
+    return replace(section, hops=hops, kinds=section.kinds | kinds)
+
+
 def _holds(decl: KindDecl, kinds: frozenset[str]) -> bool:
     """Whether an item of *decl* holds an item of one of *kinds*, at any depth."""
     return any(child.kind in kinds or _holds(child, kinds) for child in decl.nested)
@@ -445,6 +455,8 @@ def with_host_kinds(table: RecipeTable, graph: Graph) -> RecipeTable:
     For items nested in items: an obligation that is refined comes with every node that holds it (the ``parent`` hop of
     the obligations section, as a criterion comes with its FR), and the context section also holds the context
     children of an obligation of the pack, at any depth; an obligation child enters a pack when it is refined.
+    A context kind of the host that holds a ``constrains`` link joins each section that follows ``constrains`` in to
+    invariants and NFRs (the constraints of a pack), in every role.
     The sections of the other roles are left as they are.  Returns *table* itself when the host has no kind of its own
     or the table has no entry.
     """
@@ -458,8 +470,9 @@ def with_host_kinds(table: RecipeTable, graph: Graph) -> RecipeTable:
     named = [(link.field, kind) for decl in obligations for link in decl.links for kind in link.kinds if kind in hosted]
     holders = frozenset(decl.kind for decl in host if _holds(decl, kinds))
     below = frozenset(kind for decl in obligations for kind in _context_below(decl))
+    constraining = frozenset(decl.kind for decl in host if decl.role not in OBLIGATION_ROLES and any(link.field == CONSTRAINS for link in decl.links))
     sections: list[Section] = []
-    for section in table.sections:
+    for section in (_with_constraining(section, constraining) for section in table.sections) if constraining else table.sections:
         roles = section.roles & places.roles
         if section.name != places.obligations or not roles:
             sections.append(section)

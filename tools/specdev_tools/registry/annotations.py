@@ -23,7 +23,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
-from specdev_tools.core.host_schemas import SchemaPlace, pointer_token, schema_place_of
+from specdev_tools.core.host_schemas import IN_PLACE, SchemaPlace, in_place, pointer_token, schema_place_of
 from specdev_tools.core.registry import SchemaRegistry, get_shared_registry
 
 GRAPH_URI = "vc:core:graph"
@@ -39,6 +39,7 @@ _EXTERNAL_KINDS = frozenset({"seed"})
 _DATA_KEYS = frozenset({"x-node", "x-link", "enum", "const", "default", "examples", "required"})
 
 Site = tuple[str, str]  # (schema URI, JSON pointer)
+_Array = tuple[str, str]  # (the kind an x-node declares, the keyword that holds its item)
 
 
 class AnnotationError(ValueError):
@@ -129,10 +130,6 @@ class SchemaRefs:
         return None if hit is None else (hit[0], hit[1].base, hit[1].pointer)
 
 
-_IN_PLACE_KEYS = frozenset({"allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas"})
-"""The keywords that apply a schema to the value itself: an item reached through them (or through ``$ref``) is still the item."""
-
-
 class AnnotationWalker:
     """Provenance-tracking walk over every schema of the store, recording annotations.
 
@@ -152,25 +149,28 @@ class AnnotationWalker:
             if isinstance(doc, dict):
                 self.walk(doc, uri, "", None, None, None)
 
-    def walk(self, node: Any, uri: str, ptr: str, item_of: str | None, holder: str | None, fname: str | None) -> None:
+    def walk(
+        self, node: Any, uri: str, ptr: str, item_of: str | None, holder: str | None, fname: str | None, array: _Array | None = None
+    ) -> None:
         """Walk the schema *node* at the JSON pointer *ptr* of the document *uri*.
 
         *item_of* is the kind whose item *node* is (in place), *holder* the kind whose item has *node* as its property
-        *fname*; ``None`` elsewhere.
+        *fname*, *array* the kind whose collection *node* is (in place: the schema beside its ``x-node``, or one that
+        schema reaches through ``$ref`` or ``IN_PLACE``); ``None`` elsewhere.
         """
         if not isinstance(node, dict):
             return
-        key = (uri, ptr, item_of, holder)
+        key = (uri, ptr, item_of, holder, array)
         if key in self._visited:
             return
         self._visited.add(key)
         file = self.refs.file_of(uri)
-        kind = self._note_node(node, uri, ptr, file)
+        array = self._note_node(node, uri, ptr, file) or array
         self._note_link(node, uri, ptr, file, fname, holder)
-        self._descend(node, uri, ptr, item_of, holder, kind)
+        self._descend(node, uri, ptr, item_of, holder, array)
 
-    def _note_node(self, node: dict, uri: str, ptr: str, file: str) -> str | None:
-        """Record *node*'s ``x-node``; return the kind whose item its ``items`` (``additionalProperties`` when map keyed) holds, or ``None``."""
+    def _note_node(self, node: dict, uri: str, ptr: str, file: str) -> _Array | None:
+        """Record *node*'s ``x-node``; return the kind it declares and the keyword that holds its item (``items``, ``additionalProperties`` when map keyed), or ``None``."""
         if "x-node" not in node:
             return None
         site = (uri, ptr)
@@ -179,7 +179,7 @@ class AnnotationWalker:
             kind = val.get("kind") if isinstance(val, dict) else None
             self.nodes[site] = NodeDecl(kind, val, site, ptr or "/", file, node, uri)
         if isinstance(val, dict) and isinstance(val.get("kind"), str):
-            return val["kind"]
+            return val["kind"], "additionalProperties" if val.get("map_keyed") else "items"
         return None
 
     def _note_link(
@@ -197,9 +197,8 @@ class AnnotationWalker:
         if holder is not None:
             decl.holders.add(holder)
 
-    def _descend(self, node: dict, uri: str, ptr: str, item_of: str | None, holder: str | None, kind: str | None) -> None:
-        """Walk every schema under *node*: what is in place of it keeps its standing, the item of its ``x-node`` (*kind*) is that kind's item."""
-        item_key = "additionalProperties" if kind is not None and node["x-node"].get("map_keyed") else "items"
+    def _descend(self, node: dict, uri: str, ptr: str, item_of: str | None, holder: str | None, array: _Array | None) -> None:
+        """Walk every schema under *node*: what is in place of it keeps its standing, the item of its *array* is that kind's item."""
         for k, v in node.items():
             if k in _DATA_KEYS:
                 continue
@@ -207,17 +206,15 @@ class AnnotationWalker:
             if k == "$ref" and isinstance(v, str):
                 hit = self.refs.target(v, uri, node)
                 if hit is not None:
-                    self.walk(hit[0], hit[1].document, hit[1].pointer, item_of, holder, None)
+                    self.walk(hit[0], hit[1].document, hit[1].pointer, item_of, holder, None, array)
             elif k == "properties" and isinstance(v, dict):
                 for name, sub in v.items():
                     self.walk(sub, uri, f"{child}/{pointer_token(name)}", None, item_of, name)
-            elif k == "dependentSchemas" and isinstance(v, dict):
-                for name, sub in v.items():
-                    self.walk(sub, uri, f"{child}/{pointer_token(name)}", item_of, holder, None)
-            elif k in _IN_PLACE_KEYS:
-                self._walk_value(v, uri, child, item_of, holder)
+            elif k in IN_PLACE:
+                for _keyword, below, sub in in_place({k: v}):
+                    self.walk(sub, uri, f"{ptr}{below}", item_of, holder, None, array)
             else:
-                self._walk_value(v, uri, child, kind if k == item_key else None, None)
+                self._walk_value(v, uri, child, array[0] if array is not None and k == array[1] else None, None)
 
     def _walk_value(self, value: Any, uri: str, child: str, item_of: str | None, holder: str | None) -> None:
         """Walk the value of a keyword at the pointer *child*: an object as a schema (a map of names is walked through it), each member of a list."""

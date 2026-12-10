@@ -203,3 +203,56 @@ def test_a_declared_extension_with_no_schema_file_is_one_finding_on_its_entry(ho
     assert "schema_not_found" not in json.dumps(found) and str(host) not in json.dumps(found), found
     alone = specdev(host, "validate", str(host / "spec" / DATA_PLACE))
     assert "schema_not_found" in alone.text, alone.text  # asked about the file alone, its own checks answer as before
+
+
+# --- RR3 #9 (the lead's ruling): one stated depth, read where the file is read ------------------------------------------
+
+LIMIT = 100
+"""The levels of objects and arrays a schema file may go down (the top object is level 1), as the texts state it."""
+TOO_DEEP = f"is nested too deep to be read: its objects and arrays go down more than the {LIMIT} levels the toolkit follows"
+SHAPES: dict[str, Callable[[Any], Any]] = {
+    # how each level nests: a keyword no reader of JSON Schema walks, one every reader walks in place, one the walk of the kinds follows
+    "an unknown keyword": lambda inner: {"a": inner},
+    "not": lambda inner: {"not": inner},
+    "properties": lambda inner: {"type": "object", "properties": {"a": inner}},
+}
+
+
+def _depth(value: Any) -> int:
+    """The levels of objects and arrays *value* goes down: 0 for a scalar, 1 for an object or array of scalars."""
+    if isinstance(value, dict):
+        return 1 + max(map(_depth, value.values()), default=0)
+    if isinstance(value, list):
+        return 1 + max(map(_depth, value), default=0)
+    return 0
+
+
+def _nested_to(depth: int, shape: str) -> Change:
+    """An edit that puts under ``$defs/deep`` a chain of *shape* making the file go down exactly *depth* levels."""
+    def change(schema: dict[str, Any]) -> None:
+        for deep in ({"type": "string"}, {"not": {"type": "string"}}):  # the second ends one level lower, for a shape of two levels
+            schema.setdefault("$defs", {})["deep"] = deep
+            while _depth(schema) < depth:
+                deep = SHAPES[shape](deep)
+                schema["$defs"]["deep"] = deep
+            if _depth(schema) == depth:
+                return
+        raise AssertionError(f"no chain of {shape} makes the file {depth} levels deep")
+    return change
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_a_schema_file_at_the_stated_depth_is_read_by_every_command_with_no_finding_on_it(host: Path, shape: str) -> None:
+    edit(_schema(host), _nested_to(LIMIT, shape))
+    for argv in (("spec-check", str(host / "spec"), "--json"), ("validate-all", str(host / "spec")), ("stale",)):
+        done = specdev(host, *argv)
+        assert "Traceback" not in done.text and "ecursion" not in done.text, (argv, done.text[-2000:])
+    assert [finding for finding in _all_findings(host) if finding.get("file") == SCHEMA_PLACE] == []
+
+
+@pytest.mark.parametrize("shape", sorted(SHAPES))
+def test_a_schema_file_one_level_past_the_stated_depth_is_one_finding_on_it(host: Path, shape: str) -> None:
+    edit(_schema(host), _nested_to(LIMIT + 1, shape))
+    found = _step_13_findings(host)
+    assert [(finding["code"], finding.get("file")) for finding in found] == [("E520", SCHEMA_PLACE)], found
+    assert TOO_DEEP in found[0]["message"], found

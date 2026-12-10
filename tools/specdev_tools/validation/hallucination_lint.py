@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from ..canonical.lint import lint_canon_dirs
 from ..canonical.registry import CanonicalRegistry
 from ..core.errors import SpecError, make_error
-from ..core.json_utils import find_schema_dir, build_id_index, resolve_ref as _resolve_urn_ref
+from ..core.json_utils import find_schema_dir, schema_documents, schema_ref_resolver
 from .linter_utils import (
     build_lint_graph,
     collect_ids_and_refs,
@@ -224,51 +224,30 @@ def _is_valid_unit(value: str, canon: CanonicalRegistry) -> bool:
 class SchemaResolverCtx:
     """Schema resolution context: the schema a file names in ``$schema``, and a ``$ref`` resolver for it.
 
-    Holds the built id_index and a ref cache; ``make_resolve_fn`` returns a closure suitable for use with
-    schema_nav's ``effective_schema``.  Only the id_index scan (once per schema dir) is expensive.  If the schema
-    dir is unavailable the instance is still usable but every lookup returns ``None``.
+    Reads the schema documents once (``json_utils.schema_documents``); ``make_resolve_fn`` returns the closure of
+    schema_nav's ``effective_schema``, which reads each ``$ref`` as the validator does (``schema_ref_resolver``).  If
+    the schema dir is unavailable the instance is still usable but every lookup returns ``None``.
 
-    *spec_root* is the spec folder of the files: its extension schemas (``build_id_index``) are resolved beside the
-    toolkit's.  ``None`` gives the toolkit's schemas alone.
+    *spec_root* is the spec folder of the files: its extension schemas are read beside the toolkit's.  ``None`` gives
+    the toolkit's schemas alone.
     """
 
     def __init__(self, repo_root: str | None, spec_root: str | None = None) -> None:
         schema_dir = find_schema_dir(repo_root)
-        self._id_index: dict[str, str] = build_id_index(schema_dir, spec_root) if schema_dir else {}
-        self._ref_cache: dict[str, dict] = {}
+        self._documents: dict[str, Any] = schema_documents(schema_dir, spec_root)[1] if schema_dir else {}
 
     def make_resolve_fn(self, root_schema: dict):
-        """Return a ``resolve_ref`` closure bound to this invocation's caches.
-
-        The closure handles both local ``#/$defs/...`` references (using
-        ``root_schema``) and toolkit URN references (``vc:...``) via
-        ``_resolve_urn_ref``.  Unresolvable references return ``None``,
-        which ``effective_schema`` treats as an empty branch.
-        """
-        def _resolve(node: dict):
-            if not isinstance(node, dict) or "$ref" not in node:
-                return node
-            ref: str = node["$ref"]
-            if ref.startswith("#/$defs/"):
-                def_name = ref.split("/")[-1]
-                resolved = root_schema.get("$defs", {}).get(def_name)
-                return resolved if isinstance(resolved, dict) else None
-            return _resolve_urn_ref(ref, self._id_index, self._ref_cache)
-        return _resolve
+        """The ``$ref`` resolver of *root_schema* (a schema of ``load_raw_schema``); an unresolvable ``$ref`` gives
+        ``None``, which ``effective_schema`` treats as an empty branch."""
+        return schema_ref_resolver(self._documents, root_schema.get("$id", ""))
 
     def load_raw_schema(self, data: dict) -> dict | None:
-        """The schema file named by the ``$schema`` of *data*, as written (nothing merged), or ``None`` when *data* names none the toolkit has or the file cannot be read."""
+        """The schema named by the ``$schema`` of *data*, as written (nothing merged), or ``None`` when *data* names
+        none the toolkit or the spec folder has."""
         schema_uri = data.get("$schema") if isinstance(data, dict) else None
         if not isinstance(schema_uri, str) or not schema_uri:
             return None
-        schema_path = self._id_index.get(schema_uri)
-        if not schema_path:
-            return None
-        try:
-            with open(schema_path, "r", encoding="utf-8") as f:
-                raw_schema = json.load(f)
-        except (OSError, json.JSONDecodeError):
-            return None
+        raw_schema = self._documents.get(schema_uri)
         return raw_schema if isinstance(raw_schema, dict) else None
 
 

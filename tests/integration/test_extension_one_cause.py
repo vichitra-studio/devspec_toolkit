@@ -147,7 +147,7 @@ def test_the_host_with_two_extensions_is_clear_at_step_13_and_its_graph_is_read(
         code, _out, err = run_split(capsys, *argv, *_flags(host))
         assert code == 0, (name, err)
     code, out, _err = run_split(capsys, "node", CACHE, *_flags(host))
-    assert code == 0 and TABLE in out  # the cache links to the table of the other extension
+    assert code == 0 and TABLE in out  # the cache names the table of the other extension in its plain field `filled_from`
 
 
 @pytest.mark.parametrize("mistake", sorted(MISTAKES))

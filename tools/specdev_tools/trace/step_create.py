@@ -38,7 +38,7 @@ from specdev_tools.validation.linter_utils import graph_known_ids
 #: ``STEP_EXTRA_HOSTS`` in ``registry/generate.py``).
 SCHEMA_OF_FILE = {"16_impl_context.json": "schema/16_anchor.schema.json", PLAN_FILE_KEY: "schema/16_impl_context.schema.json"}
 BATCH_NAME = re.compile(r"[A-Za-z0-9_-]+")
-"""The kind of an entry of the manifest of step 13."""
+"""The batch name of a plan file of step 16a (``impl_context/ms_<batch>_plan.json``)."""
 MAX_SHOWN_VIOLATIONS = 10
 
 

@@ -480,7 +480,7 @@ def test_a_schema_nested_too_deep_to_be_read_is_refused_and_nothing_raises(tmp_p
         deep = {"not": deep}
     (spec / "extensions" / SECOND).write_text(json.dumps({"$id": "vc:ext-02-cache", **deep}), encoding="utf-8")
     found = _found(spec)
-    words = "is nested too deep to be read: its objects and arrays go down more levels than the toolkit can follow"
+    words = "is nested too deep to be read: its objects and arrays go down more than the 100 levels the toolkit follows"
     assert found.accepted == {} and found.refused == {SCHEMA_NAME: words, SECOND: words}, found.refused
 
 
@@ -490,3 +490,42 @@ def test_one_more_ref_is_said_in_the_singular(tmp_path: Path) -> None:
         one={"$ref": "#/$defs/missing"}, two={"$ref": "#/$defs/gone"},
     ))).refused[SCHEMA_NAME]
     assert reason.endswith('; 1 more "$ref" of this file resolves to nothing'), reason
+
+
+# --- round 2 of the review (RR1 #2, #5, #6): one URI however its "$id" is written, and one schema per URI in a file ----
+
+
+@pytest.mark.parametrize("case", sorted(TAKEN))
+def test_a_nested_id_with_an_empty_fragment_takes_the_same_uri_and_is_refused_alike(tmp_path: Path, case: str) -> None:
+    """RR1 #2: ``"vc:core:step-base#"`` names ``vc:core:step-base`` (2020-12 §8.2.1; ``referencing`` drops the ``#``), so it
+    is refused as the same ``$id`` without the ``#`` is, with the words of that URI."""
+    uri, whose = TAKEN[case]
+    spec = _spec(tmp_path / "spec", lambda schema: schema.update({"$defs": {"base": {"$id": f"{uri}#", "type": "object"}}}))
+    (spec / "extensions" / SECOND).write_text(json.dumps({"$id": "vc:ext-02-cache", "type": "object"}), encoding="utf-8")
+    found = _found(spec)
+    assert list(found.refused) == [SCHEMA_NAME], found.refused
+    assert found.refused[SCHEMA_NAME].startswith(f'has at /$defs/base/$id the "$id" {whose} ("{uri}"); '), found.refused
+
+
+def test_a_ref_below_a_nested_id_with_an_empty_fragment_is_read_against_that_id(tmp_path: Path) -> None:
+    """RR1 #6: the base set by ``"vc:ext-01-database-part#"`` is ``vc:ext-01-database-part``, as the validator reads it."""
+    def change(schema: dict[str, Any]) -> None:
+        schema["$defs"] = {"part": {"$id": "vc:ext-01-database-part#", "$defs": {"x": {"type": "string"}}, "properties": {"y": {"$ref": "#/$defs/x"}}}}
+        _item(schema)["properties"].update(part={"$ref": "vc:ext-01-database-part"})
+
+    found = _found(_spec(tmp_path / "spec", change))
+    assert list(found.accepted) == [URI] and found.refused == {}, found.refused
+
+
+@pytest.mark.parametrize("second", ["vc:ext-01-database-dup", "vc:ext-01-database-dup#"])
+def test_two_schemas_of_one_file_with_one_nested_id_refuse_the_file_naming_both(tmp_path: Path, second: str) -> None:
+    """RR1 #5: a URI names one schema, inside a file too; the second ``$id`` is said at its pointer, naming the first."""
+    def change(schema: dict[str, Any]) -> None:
+        schema["$defs"] = {"a": {"$id": "vc:ext-01-database-dup", "type": "integer"}, "b": {"$id": second, "type": "string"}}
+
+    found = _found(_spec(tmp_path / "spec", change))
+    assert found.accepted == {} and list(found.refused) == [SCHEMA_NAME], found.refused
+    assert found.refused[SCHEMA_NAME] == (
+        'has at /$defs/b/$id the "$id" of the schema at /$defs/a of this file ("vc:ext-01-database-dup"); a "$id" inside a file '
+        "gives its schema that URI, and a URI names one schema: remove it, or give it a URI no other schema has"
+    )

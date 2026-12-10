@@ -20,7 +20,7 @@ from specdev_tools.trace.lockfile import Lock
 from specdev_tools.trace.suspects import check_lock, missing_entry_errors
 from specdev_tools.validation.graph_checks.built import BuiltState, compute_built
 from specdev_tools.validation.graph_checks.context import GraphCheckContext
-from specdev_tools.validation.graph_checks.refinement import check_refinement, covers
+from specdev_tools.validation.graph_checks.refinement import can_prove, check_refinement
 from specdev_tools.validation.graph_checks.removal_rules import check_removal_rules
 from specdev_tools.validation.graph_checks.verifiers import check_verifier_rules
 
@@ -79,9 +79,8 @@ def test_a_verifier_the_obligation_lists_in_its_own_verified_by_covers_it(host: 
     assert [link.target for link in graph.by_id[TABLE].links if link.field == VERIFIED_BY] == [FIXTURE]
     assert [link.target for link in graph.by_id[CRITERION].links if link.field == VERIFIED_BY] == [FIXTURE]
     assert FIXTURE not in [link.source for link in graph.incoming[TABLE]]  # the fixture does not, and cannot, name the table
-    context = _context(host)
-    assert covers(context, graph.by_id[FIXTURE], graph.by_id[TABLE]) is True
-    assert covers(context, graph.by_id[OTHER_FIXTURE], graph.by_id[TABLE]) is False
+    assert can_prove(graph, graph.by_id[FIXTURE], graph.by_id[TABLE]) is True
+    assert can_prove(graph, graph.by_id[OTHER_FIXTURE], graph.by_id[TABLE]) is False
     assert [key for key in _e745(host) if key[0] == CRITERION] == []
 
 
@@ -176,6 +175,28 @@ def test_the_advice_never_names_a_node_that_is_no_verifier_as_one_to_list(host: 
     _verify_table_by(host, FR, FIXTURE)  # beside a fixture: the fixture is the one to list
     message = _e745(host)[(CRITERION, f"refines->{TABLE}")]
     assert FR not in message and f"a verifier that {TABLE} names ({FIXTURE}), or " in message, message
+
+
+def _set_fixture(host: Path, fixture_id: str, **fields: Any) -> None:
+    edit(host, "08_fixtures.json", lambda document: next(found for found in document["fixtures"] if found["fixture_id"] == fixture_id).update(fields))
+
+
+def test_a_named_verifier_out_of_play_is_named_as_the_cause_and_never_as_one_to_list(host: Path) -> None:
+    """RR2 #3: the fixture the table and its criterion both name is ``not_applicable`` (design 5.2: out of play, so it proves nothing).
+
+    Before, E745 said the fixture is not named in ``verified_by`` of the table and told the author to list it: both false.
+    The cause is that the named verifier is out of play; the ways out are to bring it back or to name a verifier in play.
+    """
+    _set_fixture(host, FIXTURE, lifecycle="not_applicable")
+    message = _e745(host)[(CRITERION, f"refines->{TABLE}")]
+    assert "is named in verified_by" not in message and f"names ({FIXTURE})" not in message, message
+    assert message == (
+        f"task criterion {CRITERION} refines {TABLE} but each of its verifiers that can prove {TABLE} is out of play "
+        f"({FIXTURE}: not_applicable); bring it back into play, or add a verifier of {CRITERION} in play to verified_by of {TABLE}"
+    )
+    _verify_table_by(host, FIXTURE, OTHER_FIXTURE)  # another verifier the table names, in play: that one is the one to list
+    message = _e745(host)[(CRITERION, f"refines->{TABLE}")]
+    assert f"list in verified_by of {CRITERION} a verifier that {TABLE} names ({OTHER_FIXTURE}), or " in message, message
 
 
 def test_the_advice_for_a_kind_that_declares_no_verified_by_names_the_schema_of_the_extension(host: Path) -> None:

@@ -62,3 +62,49 @@ def test_json_schema_serves_a_schema_whose_ref_points_into_a_toolkit_schema(
     code, said = _json_schema(capsys, host, monkeypatch)
     assert code == 0, said
     assert json.loads(said)["type"] == "array", said
+
+
+# --- RR1 #8: `json schema` and `json insert` read a `$ref` as the validator does (host_schemas.RefReader) -------------
+
+
+def _tables_moved_to(tmp_path: Path, name: str, ref: str, **definition: object) -> Path:
+    """The example with the datastore's ``tables`` property moved into ``$defs`` under *name* and reached by *ref*."""
+    host = extension_host(tmp_path / "host")
+    path = host / "spec" / SCHEMA_PLACE
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    store = schema["properties"]["datastores"]["items"]["properties"]
+    schema.setdefault("$defs", {})[name] = {**store["tables"], **definition}
+    store["tables"] = {"$ref": ref}
+    path.write_text(json.dumps(schema, indent=2), encoding="utf-8")
+    return host
+
+
+@pytest.mark.parametrize(
+    ("name", "ref", "definition"),
+    [("tbl defs", "#/$defs/tbl%20defs", {}), ("tables", "vc:ext-01-database-tables", {"$id": "vc:ext-01-database-tables"})],
+    ids=["percent-encoded pointer", "nested $id"],
+)
+def test_json_schema_reads_a_ref_as_the_validator_does(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, ref: str, definition: dict,
+) -> None:
+    host = _tables_moved_to(tmp_path, name, ref, **definition)
+    monkeypatch.chdir(host)
+    code, out, err = run_split(capsys, "json", "schema", f"spec/{DATA_PLACE}", ".datastores[0].tables", "--repo-root", str(ROOT))
+    assert code == 0, out + err
+    found = json.loads(out)
+    assert found["type"] == "array" and found["items"] == "object", found
+
+
+def test_json_insert_creates_an_absent_array_declared_through_a_percent_encoded_ref(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
+    host = extension_host(tmp_path / "host")
+    path = host / "spec" / SCHEMA_PLACE
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    store = schema["properties"]["datastores"]["items"]["properties"]
+    schema.setdefault("$defs", {})["al ias"] = store["aliases"]
+    store["aliases"] = {"$ref": "#/$defs/al%20ias"}
+    path.write_text(json.dumps(schema, indent=2), encoding="utf-8")
+    data = host / "spec" / DATA_PLACE
+    assert "aliases" not in json.loads(data.read_text(encoding="utf-8"))["datastores"][0]
+    code, out, err = run_split(capsys, "json", "insert", str(data), ".datastores[0].aliases", '"ds-old"', "--repo-root", str(ROOT))
+    assert code == 0, out + err
+    assert json.loads(data.read_text(encoding="utf-8"))["datastores"][0]["aliases"] == ["ds-old"]

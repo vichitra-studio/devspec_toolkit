@@ -79,11 +79,13 @@ def test_rule_named_in_verified_by_covers_itself() -> None:
     assert _e745(spec(*other)) == [("tc-1", link_target("refines", "rule-1"))]
 
 
-def test_extra_verifiers_seam_stub_covers_an_obligation(bindings: Bindings) -> None:
+def test_e745_reads_the_one_predicate_of_the_proof_and_not_the_extra_verifiers_seam(bindings: Bindings) -> None:
+    """RR2 #12: ``can_prove`` is the predicate of E745 and of the proof, and the proof has no seam to read; so a stub of the
+    unbound ``extra_verifiers`` seam (still read by E743) covers nothing for E745."""
     context = spec(*_base(node("fix-1", "fixture"), _criterion(["fr-a"], ["fix-1"])))
     assert _e745(context) != []
     bindings.seams(extra_verifiers=lambda _ctx, verifier: {"fr-a"})
-    assert _e745(spec(*_base(node("fix-1", "fixture"), _criterion(["fr-a"], ["fix-1"])))) == []
+    assert _e745(spec(*_base(node("fix-1", "fixture"), _criterion(["fr-a"], ["fix-1"])))) == _e745(context)
 
 
 def test_e745_is_one_finding_per_criterion_and_refined_obligation() -> None:
@@ -114,6 +116,18 @@ def test_refinement_does_not_read_a_not_applicable_node() -> None:
     assert _e745(spec(*_base(inapplicable_criterion))) == []
     inapplicable_verifier = node("fix-1", "fixture", verifies=["fr-a"], lifecycle="not_applicable")
     assert _e745(spec(*_base(inapplicable_verifier, _criterion(["fr-a"], ["fix-1"])))) == [("tc-1", link_target("refines", "fr-a"))]
+
+
+def test_a_listed_verifier_that_verifies_the_obligation_but_is_out_of_play_is_named_as_the_cause() -> None:
+    """RR2 #3, toolkit branch: the verifier verifies fr-a, so "none of its verifiers verifies fr-a" would be false; the cause
+    is that it is out of play, and an in-play verifier of something else beside it changes nothing."""
+    idle = node("fix-1", "fixture", verifies=["fr-a"], lifecycle="not_applicable")
+    other = node("fix-2", "fixture", verifies=["ac-b"])
+    (error,) = check_refinement(spec(*_base(idle, other, node("ac-b", "fr"), _criterion(["fr-a"], ["fix-2", "fix-1"]))), "merge")
+    assert error.message == (
+        "task criterion tc-1 refines fr-a but each of its verifiers that can prove fr-a is out of play (fix-1: not_applicable); "
+        "bring it back into play, or add a verifier in play that verifies fr-a, a node that contains it or a node it contains"
+    )
 
 
 def _scenario(reverse: bool) -> list[list[str | None]]:

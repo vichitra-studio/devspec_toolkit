@@ -324,12 +324,12 @@ class _Prover:
         verifier for any node.  The outcomes come by verifier, then by refined node.
         """
         verifiers = [self.graph.by_id[name] for name in link_targets(self.graph, node, VERIFIED_BY) if name in self.graph.by_id]
-        verifiers = [verifier for verifier in verifiers if verifier.role == VERIFIER_ROLE and exemption(verifier) is None and not is_retired_verifier(verifier, self.graph)]
+        verifiers = [verifier for verifier in verifiers if verifier.role == VERIFIER_ROLE and refinement.out_of_play(self.graph, verifier) is None]
         refined = [self.graph.by_id[name] for name in link_targets(self.graph, node, REFINES) if name in self.graph.by_id]
         if not refined or not verifiers:
             return [self.verifier_outcome(verifier, None) for verifier in verifiers]
         provers = {obligation.id: {verifier.id for verifier in verifiers if refinement.can_prove(self.graph, verifier, obligation)} for obligation in refined}
-        asked = {obligation: ids or {verifier.id for verifier in verifiers} for obligation, ids in provers.items()}
+        asked = {obligation_id: ids or {verifier.id for verifier in verifiers} for obligation_id, ids in provers.items()}
         by_node: dict[str, list[_Outcome]] = {obligation.id: [] for obligation in refined}
         outcomes: list[_Outcome] = []
         for verifier in verifiers:

@@ -3,8 +3,8 @@
 A schema under ``<spec>/extensions/`` (``core/host_schemas.py``) may carry the toolkit's ``x-node`` and ``x-link``
 annotations.  For a spec folder that has such schemas ``load_kind_registry(repo_root, spec_root)`` gives the toolkit's
 kinds plus one file entry per extension (``extensions/<stem>.json``, step 13).  The entries are the ones
-``specdev registry-generate`` would write for the same schema placed in the toolkit, but for the built rule of
-``derives_from`` (below): the same collection of
+``specdev registry-generate`` would write for the same schema placed in the toolkit, but for ``built``, which the verb
+decides (below): the same collection of
 annotations, the same lint and the same walk (``registry.annotation_scan.HostWalk``), run on the one schema store that
 holds the toolkit's schemas and the host's.  Nothing is written: no kind of a host reaches
 ``tools/entry_key_registry.json``, and a call without a spec folder never sees one.
@@ -16,10 +16,12 @@ What is the host's alone:
 - a host ``x-node`` sets neither ``step`` nor ``files``: the step is 13 and the file is the data file of the extension;
 - a link that declares ``roles`` (``refines`` of a task criterion) accepts, besides its ``kinds``, the host kinds of
   those roles.  A kind of the toolkit is never added by role;
-- a host ``derives_from`` carries built whatever its ``x-link`` says (design 4.4: the verb carries it), where the
-  generator copies the flag;
+- the built of a host link is its verb's column in design 4.4 (``derives_from``, ``refines`` and ``mitigated_by``
+  carry it, every other verb none: a ``realises`` carries it only when a CI job of step 12 holds it), where the
+  generator copies the flag; a ``built`` key that contradicts the column is a line;
 - a host ``verified_by`` names verifier kinds only (design 4.3: a fixture or a CI job), and a host ``relies_on`` or
-  ``part_of`` third parties only (design 4.4; containment of host nodes is nesting, a dependency a plain field).
+  ``part_of`` third parties only (design 4.4; containment of host nodes is nesting, a dependency a plain field); none of
+  them declares ``roles``, which would add host kinds;
 
 Two things the toolkit holds its own schemas to by a unit test, which no host schema passes through, are lines here
 too: every entry of a ``contract`` is a property of the item that is neither its id nor a link (else an edit of the
@@ -59,7 +61,7 @@ from specdev_tools.core.step_paths import EXTENSION_STEP, EXTENSIONS_DIR_NAME
 from specdev_tools.graph import kinds as toolkit_kinds
 from specdev_tools.graph.kinds import HostKindsRefused, KindDecl, KindRegistry, KindRegistryError
 from specdev_tools.graph.model import Graph, Node
-from specdev_tools.graph.names import DERIVES_FROM, PART_OF, RELIES_ON, THIRD_PARTY, VERIFIED_BY, VERIFIER_ROLE
+from specdev_tools.graph.names import DERIVES_FROM, MITIGATED_BY, PART_OF, REALISES, REFINES, RELIES_ON, THIRD_PARTY, VERIFIED_BY, VERIFIER_ROLE
 from specdev_tools.registry.annotation_scan import HostWalk, ScanNode, step_of_schema_file
 from specdev_tools.registry.annotations import GRAPH_URI, AnnotationDecls, SchemaReader, SchemaRefs, collect_annotations, lint_annotations
 
@@ -77,7 +79,7 @@ class HostEntries:
     """What the extension schemas of one spec folder declare.
 
     ``files`` maps the data file of each extension that declares a node (``extensions/ext_01_database.json``) to its
-    registry entries, as the generator writes them but for ``built`` on ``derives_from`` (``_carry_built``); ``roles`` maps each kind a host schema declares to its role.  A kind
+    registry entries, as the generator writes them but for ``built``, which the verb decides (``_built_by_the_verb``); ``roles`` maps each kind a host schema declares to its role.  A kind
     of the toolkit that a host schema reaches by ``$ref`` (an ambiguity item) is in ``files`` and not in ``roles``.
     """
 
@@ -132,11 +134,14 @@ class _TargetRule:
     many: str  # "verifiers"
     tail: str  # what the verb means and the way out
 
-    def issue(self, where: str, kinds: Any, declared: set[str]) -> str | None:
-        """The line for the ``kinds`` of an ``x-link`` of this verb at *where*; ``None`` when each names an allowed kind.
+    def issue(self, where: str, link: Mapping[str, Any], declared: set[str]) -> str | None:
+        """The line for the ``x-link`` *link* of this verb at *where*; ``None`` when its ``kinds`` name allowed kinds only
+        and it declares no ``roles``.
 
-        A kind nobody declares is ANNOT-07's line, not this one.
+        A role adds the host kinds of that role (``_open_by_role``), and a host kind is a context or an obligation, so
+        ``roles`` widens the verb past its rule.  A kind nobody declares is ANNOT-07's line, not this one.
         """
+        kinds, roles = link.get("kinds"), str_items(link.get("roles"))
         head = f"{where}: the x-link {self.verb}"
         if kinds == "*":
             return f"{head} names any kind ('*'), and not every kind is a {self.one}: {self.tail}"
@@ -145,6 +150,8 @@ class _TargetRule:
             return f"{head} names the kind '{others[0]}', which is no {self.one}: {self.tail}"
         if others:
             return f"{head} names the kinds {' and '.join(f"'{kind}'" for kind in others)}, which are no {self.many}: {self.tail}"
+        if roles:
+            return f"{head} names the roles {' and '.join(f"'{role}'" for role in roles)}, and the kinds of a role are no {self.one}: {self.tail}"
         return None
 
 
@@ -177,9 +184,37 @@ def _target_issues(decls: AnnotationDecls, uris: Iterable[str]) -> list[str]:
     for link in decls.links:
         rule = rules.get(link.field_name or "")
         if link.uri in wanted and rule is not None and isinstance(link.value, dict):
-            line = rule.issue(f"{link.schema_file} {link.path}", link.value.get("kinds"), declared)
+            line = rule.issue(f"{link.schema_file} {link.path}", link.value, declared)
             if line is not None:
                 issues.append(line)
+    return issues
+
+
+_CARRIES_BUILT = (DERIVES_FROM, REFINES, MITIGATED_BY)
+"""The verbs whose links carry built (design 4.4, "Carries built").  ``realises`` carries it only when a CI job of step
+12 holds it, so no link of an extension does."""
+
+
+def _what_carries(verb: str) -> str:
+    if verb in _CARRIES_BUILT:
+        return f"{verb} carries built"
+    if verb == REALISES:
+        return f"{REALISES} carries built only when a CI job of step 12 holds it"
+    return f"{verb} carries no built"
+
+
+def _built_issues(decls: AnnotationDecls, uris: Iterable[str]) -> list[str]:
+    """The lines for a host ``x-link`` whose ``built`` key contradicts what its verb carries (``_built_by_the_verb``)."""
+    wanted = set(uris)
+    issues: list[str] = []
+    for link in decls.links:
+        said = link.value.get("built") if isinstance(link.value, dict) else None
+        verb = link.field_name or ""
+        if link.uri in wanted and isinstance(said, bool) and said is not (verb in _CARRIES_BUILT):
+            issues.append(
+                f'{link.schema_file} {link.path}: the x-link {verb} says "built": {"true" if said else "false"}, and '
+                f"{_what_carries(verb)}; the verb decides it (design 4.4: a field name never changes meaning between steps): remove the key"
+            )
     return issues
 
 
@@ -327,7 +362,8 @@ def _entries_of(decls: AnnotationDecls) -> HostEntries:
         return HostEntries()
     refs = SchemaRefs(registry)
     issues = [
-        *lint_annotations(decls), *_role_issues(decls, uris), *_target_issues(decls, uris), *_item_issues(decls, uris, SchemaReader(refs)),
+        *lint_annotations(decls), *_role_issues(decls, uris), *_target_issues(decls, uris), *_built_issues(decls, uris),
+        *_item_issues(decls, uris, SchemaReader(refs)),
     ]
     if issues:
         raise _refused(issues)
@@ -336,7 +372,7 @@ def _entries_of(decls: AnnotationDecls) -> HostEntries:
         walk = HostWalk(refs, SchemaReader(refs))
         found = walk.run(uri)
         entries = [node.to_entry() for node in found]
-        _carry_built(entries)
+        _built_by_the_verb(entries)
         issues.extend(_nesting_issues(decls, walk.nested_in_itself))
         issues.extend(_borrowed_issues(decls, refs.file_of(uri), found))
         if entries:
@@ -348,18 +384,16 @@ def _entries_of(decls: AnnotationDecls) -> HostEntries:
     return HostEntries(files, roles)
 
 
-def _carry_built(entries: Iterable[dict[str, Any]]) -> None:
-    """Make each ``derives_from`` of *entries* (nested entries too) carry built, whatever its ``x-link`` says.
+def _built_by_the_verb(entries: Iterable[dict[str, Any]]) -> None:
+    """Give each link of *entries* (nested entries too) the built of its verb (``_CARRIES_BUILT``), whatever its ``x-link`` says.
 
-    Design 4.4: ``derives_from`` carries built, from derived obligations to a coarse one, and a field name never changes
-    meaning between steps.  The verb decides, so a host's ``"built": false`` on it takes nothing away; the role of the
-    holder decides whether it counts (only an obligation is a derived obligation, ``graph_checks.built``).
+    Design 4.4: the verb decides, and a field name never changes meaning between steps.  A key that says otherwise is
+    refused before (``_built_issues``); the role of the holder decides whether a built link counts (``graph_checks.built``).
     """
     for entry in entries:
         for link in dict_items(entry.get("links")):
-            if link.get("field") == DERIVES_FROM:
-                link["built"] = True
-        _carry_built(dict_items(entry.get("nested")))
+            link["built"] = link.get("field") in _CARRIES_BUILT
+        _built_by_the_verb(dict_items(entry.get("nested")))
 
 
 def _open_by_role(entries: Iterable[dict[str, Any]], roles: Mapping[str, str]) -> None:

@@ -229,13 +229,14 @@ def test_two_spec_folders_in_one_process_each_keep_their_own_kinds(tmp_path: Pat
 
 def test_two_extensions_give_two_files_in_name_order_and_a_link_may_name_a_kind_of_the_other(host: Path) -> None:
     uses = {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["datastore"], "required": False, "same_step_kinds": ["datastore"]}}
-    # constrains, not part_of: a host part_of names third parties only (item 11)
-    add_second(host, second_schema(constrains=uses), {"cache_id": "cache-reset-attempts", "name": "Reset attempts", "derives_from": ["identity-service"], "constrains": [DATASTORE]})
+    # constrains, not part_of: a host part_of names third parties only (item 11); the kind that holds it states a rule over the datastore (RR2 #7)
+    rule = {"type": "string"}
+    add_second(host, second_schema("eviction-rule", constrains=uses, rule=rule), {"cache_id": "er-reset-attempts", "name": "Reset attempts", "rule": "An attempt is evicted after an hour.", "derives_from": ["identity-service"], "constrains": [DATASTORE]})
     overlaid = load_kind_registry(str(ROOT), str(spec_of(host)))
     assert _file_patterns(overlaid)[-2:] == [DATA_PLACE, SECOND_DATA_PLACE]
-    assert [decl.kind for decl in host_kinds(overlaid)] == ["datastore", "table", "retention-rule", "cache"]
+    assert [decl.kind for decl in host_kinds(overlaid)] == ["datastore", "table", "retention-rule", "eviction-rule"]
     graph = graph_of(host)
-    assert (graph.by_id["cache-reset-attempts"].file, graph.by_id["cache-reset-attempts"].step) == (SECOND_DATA_PLACE, "13")
+    assert (graph.by_id["er-reset-attempts"].file, graph.by_id["er-reset-attempts"].step) == (SECOND_DATA_PLACE, "13")
     assert graph.shape.files_by_step["13"] == (MANIFEST, DATA_PLACE, SECOND_DATA_PLACE)
     assert [error.render() for error in resolve_graph(graph)] == []  # a kind of another extension is a declared kind, in the same step
 
@@ -262,23 +263,23 @@ _IDS = {"type": "array", "items": _ID}
 def _stock_schema(uri: str) -> dict[str, Any]:
     """A schema in the vocabulary of the mini toolkit: an array kind, a nested kind, a map-keyed kind, a shared kind by ``$ref``, every link key.
 
-    Its links between its own kinds use a verb in its design sense (a zone ``constrains`` the warehouse it sets a rule
-    over): a host ``relies_on`` or ``part_of`` names third parties only (item 11, ``test_host_verb_targets``), and
-    ``depends_on`` orders nodes of one kind.
+    Its links between its own kinds use a verb in its design sense: the kinds that hold ``constrains`` are rule kinds, each
+    item a ``rule`` text it states over what it constrains (design 4.4; RR2 #7, the lead's ruling); a host ``relies_on``
+    or ``part_of`` names third parties only (item 11, ``test_host_verb_targets``), and ``depends_on`` orders nodes of one kind.
     """
     return {
         "$schema": DRAFT_2020_12,
         "$id": uri,
         "type": "object",
         "properties": {
-            "warehouses": {
+            "storage_rules": {
                 "type": "array",
-                "x-node": {"kind": "warehouse", "role": "context", "contract": ["name"], "id": "warehouse_id"},
+                "x-node": {"kind": "storage-rule", "role": "context", "contract": ["rule"], "id": "rule_id"},
                 "items": {
                     "type": "object",
-                    "required": ["warehouse_id"],
+                    "required": ["rule_id"],
                     "properties": {
-                        "warehouse_id": _ID, "name": {"type": "string"}, "lifecycle": {"$ref": "vc:core:graph#lifecycle"},
+                        "rule_id": _ID, "rule": {"type": "string"}, "lifecycle": {"$ref": "vc:core:graph#lifecycle"},
                         "derives_from": {**_IDS, "x-link": {"kinds": ["capability"], "required": True, "built": True}},
                         "constrains": {**_IDS, "x-link": {"kinds": ["capability"], "required": False, "roles": ["obligation-system"], "same_step_kinds": []}},
                     },
@@ -287,10 +288,10 @@ def _stock_schema(uri: str) -> dict[str, Any]:
             "shelves": {"type": "array", "x-node": {"kind": "shelf", "role": "obligation-system", "contract": ["name", "scope"], "id": "shelf_id", "coarse": True}, "items": {"$ref": "#/$defs/shelf"}},
             "zones": {
                 "type": "object",
-                "x-node": {"kind": "zone", "role": "context", "contract": ["name"], "map_keyed": True},
+                "x-node": {"kind": "zone-rule", "role": "context", "contract": ["rule"], "map_keyed": True},
                 "additionalProperties": {"type": "object", "properties": {
-                    "name": {"type": "string"}, "lifecycle": {"$ref": "vc:core:graph#lifecycle"},
-                    "constrains": {**_IDS, "x-link": {"kinds": ["warehouse"], "required": True, "same_step_kinds": ["warehouse"]}},
+                    "rule": {"type": "string"}, "lifecycle": {"$ref": "vc:core:graph#lifecycle"},
+                    "constrains": {**_IDS, "x-link": {"kinds": ["shelf"], "required": True, "same_step_kinds": ["shelf"]}},
                 }},
             },
             "ambiguities": {"$ref": "vc:core:ambiguity-fixture#/$defs/ambiguityList"},
@@ -318,9 +319,9 @@ def _stock_schema(uri: str) -> dict[str, Any]:
 
 _STOCK_DATA = {
     "$schema": "vc:ext-01-stock",
-    "warehouses": [{"warehouse_id": "wh-north", "name": "North", "derives_from": ["cap-login"], "constrains": ["shelf-a"]}],
+    "storage_rules": [{"rule_id": "sr-keep-dry", "rule": "Nothing is stored on the floor.", "derives_from": ["cap-login"], "constrains": ["shelf-a"]}],
     "shelves": [{"shelf_id": "shelf-a", "name": "A", "derives_from": ["fr-login"], "bins": [{"bin_id": "bin-a-1", "label": "A1"}]}],
-    "zones": {"zone-cold": {"name": "Cold", "constrains": ["wh-north"]}},
+    "zones": {"zr-cold": {"rule": "Shelves of the cold zone stay below 4 degrees.", "constrains": ["shelf-a"]}},
     "ambiguities": [{"ambiguity_id": "amb-shelf", "text": "How deep is a shelf?", "about": ["fr-login"]}],
 }
 """The open item is about an upstream node: one about a node of its own step is E702, as in every step file."""
@@ -361,10 +362,10 @@ def stock(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
 def test_the_entries_of_the_overlay_are_those_the_generator_writes_for_the_same_schema(stock: tuple[Path, Path, dict[str, Any]]) -> None:
     toolkit, spec, generated = stock
     _key, written = _of_step_13(generated)
-    assert [entry["kind"] for entry in written["arrays"]] == ["warehouse", "shelf", "zone", "ambiguity-item"]  # the fixture is not empty
+    assert [entry["kind"] for entry in written["arrays"]] == ["storage-rule", "shelf", "zone-rule", "ambiguity-item"]  # the fixture is not empty
     found = host_entries(str(toolkit), str(spec))
     assert dict(found.files) == {"extensions/ext_01_stock.json": written["arrays"]}
-    assert dict(found.roles) == {"warehouse": "context", "shelf": "obligation-system", "zone": "context", "bin": "context"}  # not the shared ambiguity-item
+    assert dict(found.roles) == {"storage-rule": "context", "shelf": "obligation-system", "zone-rule": "context", "bin": "context"}  # not the shared ambiguity-item
     document = json.loads((toolkit / "tools" / "entry_key_registry.json").read_text(encoding="utf-8"))
     laid = overlay(document, found)
     assert laid["registry"]["extensions/ext_01_stock.json"]["step"] == "13"
@@ -381,13 +382,13 @@ def test_the_parsed_host_kinds_are_the_generated_ones_but_for_the_host_mark_and_
     step_file = next(file for file in as_step.files if file.pattern == _of_step_13(generated)[0])
     assert host_file.step == step_file.step == "13"
     assert overlaid.kind_names == as_step.kind_names
-    widened = ("warehouse", "constrains")
+    widened = ("storage-rule", "constrains")
     assert [_without_host_mark(decl, widened) for decl in host_file.kinds] == [_without_host_mark(decl, widened) for decl in step_file.kinds]
-    assert [decl.kind for decl in host_kinds(overlaid)] == ["warehouse", "shelf", "bin", "zone"] and host_kinds(as_step) == ()
+    assert [decl.kind for decl in host_kinds(overlaid)] == ["storage-rule", "shelf", "bin", "zone-rule"] and host_kinds(as_step) == ()
     assert not _all_decls(overlaid)["ambiguity-item"].host  # reached by $ref: the toolkit's kind, registered once more
     # the link that declares roles: the host kind of the role is added, the toolkit's kinds of that role (fr, criterion) are not
-    assert _link_kinds(as_step, "warehouse", "constrains") == ("capability",)
-    assert _link_kinds(overlaid, "warehouse", "constrains") == ("capability", "shelf")
+    assert _link_kinds(as_step, "storage-rule", "constrains") == ("capability",)
+    assert _link_kinds(overlaid, "storage-rule", "constrains") == ("capability", "shelf")
     assert {decl.kind for decl in _all_decls(overlaid).values() if decl.role == "obligation-system"} >= {"fr", "criterion", "shelf"}
 
 
@@ -396,13 +397,13 @@ def test_the_nodes_of_a_synthetic_extension_are_built_nested_and_map_keyed(stock
     graph = build_graph(str(spec), str(toolkit))
     found = {node.id: (node.kind, node.step, node.parent) for node in graph.nodes if node.file == "extensions/ext_01_stock.json"}
     assert found == {
-        "wh-north": ("warehouse", "13", None), "shelf-a": ("shelf", "13", None), "bin-a-1": ("bin", "13", "shelf-a"),
-        "zone-cold": ("zone", "13", None), "amb-shelf": ("ambiguity-item", "13", None),
+        "sr-keep-dry": ("storage-rule", "13", None), "shelf-a": ("shelf", "13", None), "bin-a-1": ("bin", "13", "shelf-a"),
+        "zr-cold": ("zone-rule", "13", None), "amb-shelf": ("ambiguity-item", "13", None),
     }
     assert graph.by_id["shelf-a"].children == ("bin-a-1",) and graph.by_id["bin-a-1"].jq_path == ".shelves[0].bins[0]"
     added = [error for error in resolve_graph(graph) if error.render() not in {found.render() for found in resolve_graph(build_graph(str(BUILD_SPEC), str(toolkit)))}]
     # constrains accepts the shelf (no E701) only because the overlay added it by role; nothing declares it a same-step target, so the direction rule speaks
-    assert [(error.code, error.node_id, error.owner, error.target) for error in added] == [("E702", "wh-north", "step:13", "constrains->shelf-a")]
+    assert [(error.code, error.node_id, error.owner, error.target) for error in added] == [("E702", "sr-keep-dry", "step:13", "constrains->shelf-a")]
     assert "the target is in the same step and a shelf is not declared as a same-step target of the field" in added[0].message
 
 
@@ -908,7 +909,7 @@ def test_the_overlay_is_built_again_when_the_registry_of_the_toolkit_changes(sto
     [capability] = document["registry"]["01_capabilities.json"]["arrays"]
     assert capability["contract"] == ["statement"]
     first = load_kind_registry(str(toolkit), str(spec))
-    assert _all_decls(first)["capability"].contract == ("statement",) and "warehouse" in first.kind_names
+    assert _all_decls(first)["capability"].contract == ("statement",) and "storage-rule" in first.kind_names
     assert load_kind_registry(str(toolkit), str(spec)) is first  # nothing changed: the same object
 
     capability["contract"] = ["statement", "rationale"]  # the toolkit's own kind, declared anew (the file grows: its stamp changes)
@@ -1035,10 +1036,11 @@ def test_a_host_kind_with_no_item_schema_gets_the_line_of_the_lint_and_no_line_a
 # --- the built rule of a host derives_from (R3 #2) ----------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("flag", [True, None, False])
-def test_a_host_derives_from_carries_built_whatever_its_annotation_says(host: Path, flag: bool | None) -> None:
+@pytest.mark.parametrize("flag", [True, None])
+def test_a_host_derives_from_carries_built_with_or_without_the_key(host: Path, flag: bool | None) -> None:
     """Design 4.4: ``derives_from`` carries built (from derived obligations to a coarse one), and a field name never
-    changes meaning between steps; so the flag of a host's ``x-link`` neither gives nor takes it away."""
+    changes meaning between steps; so it carries built whether the key agrees or is left out (a ``false`` is refused:
+    ``test_host_built_by_the_verb``)."""
     def change(schema: dict[str, Any]) -> None:
         link = table_fields(schema)["derives_from"]["x-link"]
         if flag is None:

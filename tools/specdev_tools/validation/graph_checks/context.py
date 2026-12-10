@@ -61,7 +61,7 @@ class Seams:
 
     retired_bindings: Callable[[GraphCheckContext, Node], set[str]] = _no_ids
     record_users: Callable[[GraphCheckContext, Node], set[str]] = _no_ids
-    extra_verifiers: Callable[[GraphCheckContext, Node], set[str]] = _no_ids  # unbound by design: no package supplies it; two checks read it
+    extra_verifiers: Callable[[GraphCheckContext, Node], set[str]] = _no_ids  # unbound by design: no package supplies it; E743 reads it (E745 reads the predicate of the proof, `refinement.can_prove`)
     pin_matches: Callable[[GraphCheckContext, Node], str] = _pin_unknown
 
 

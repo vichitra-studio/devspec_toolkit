@@ -3,7 +3,8 @@
 Design 5.3: a coarse obligation is built when at least one in-scope obligation is derived from it and all of those are
 built.  Design 4.4: ``derives_from`` carries built, and a field name never changes meaning between steps.  So a scope
 item whose only derived obligation is the database extension's table, built through the task criterion of the closed
-milestone that refines it, is built, whether the schema's ``x-link`` says ``"built": true``, nothing, or ``false``.
+milestone that refines it, is built, whether the schema's ``x-link`` says ``"built": true`` or nothing (a ``false``
+contradicts the verb and is refused: ``test_host_built_by_the_verb``).
 Before, without the flag (the form of prompt 13's worked schema and of the life fixture) the tool said "no obligation
 derives from it".
 """
@@ -53,7 +54,7 @@ def _built(folder: Path, flag: bool | None) -> dict[str, tuple[str, tuple[str, .
     return {node: (built[node].state.name, tuple(built[node].via)) for node in (SCOPE_ITEM, TABLE)}
 
 
-@pytest.mark.parametrize("flag", [True, None, False])
+@pytest.mark.parametrize("flag", [True, None])
 def test_a_scope_item_only_a_built_extension_table_derives_from_is_built(tmp_path: Path, flag: bool | None) -> None:
     found = _built(tmp_path, flag)
     assert found[TABLE][0] == "BUILT", found

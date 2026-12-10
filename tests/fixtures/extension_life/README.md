@@ -14,8 +14,12 @@ worked example as `ready_host` builds it; the names below are of that example, o
   `token-policy` of the other extension in the plain field `token_policy`, names a job as verifier); two sections
   with no node (`templates`, `content_checks`); open items (`ambiguities`).
 - The verbs as the design's table gives them: `relies_on` names a third party only and `part_of` bundles third
-  parties only; an item held by another is nested in it, and a dependency between kinds of the extensions is a plain
-  field with no `x-link` (data, not a link: no lock entry, no suspect link, no use).
+  parties only; an item held by another is nested in it, and a dependency between two items of one extension of
+  different kinds is a plain field with no `x-link` (the ruling, design 4.3: `signing_key`). The ruling covers an
+  extension's own items only: `signing_secret` (a secret of step 02a) and `token_policy` (a node of the other
+  extension) are plain fields because no verb of the design states those dependencies, a question filed for the
+  design, not by the ruling. A plain field is data, not a link: no lock entry, no suspect link, no use, no `E700` for
+  an id that names nothing.
 
 ## The files
 - `spec/extensions/`: the two schema files and the two data files as the life leaves them (the final state).

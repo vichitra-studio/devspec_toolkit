@@ -20,7 +20,7 @@ import pytest
 
 from specdev_tools.graph import recipes
 from specdev_tools.graph.model import Graph
-from specdev_tools.graph.recipes import PARENT_VIA, RecipeError, RecipeTable, Section, build_pack, load_recipes, pack_to_dict, parse_recipes, render_text
+from specdev_tools.graph.recipes import PARENT_VIA, RecipeError, RecipeTable, build_pack, load_recipes, pack_to_dict, parse_recipes, render_text
 
 from ..trace._lock_support import ROOT
 from ._extension import (
@@ -99,7 +99,7 @@ def test_the_pack_shows_the_table_among_the_obligations_with_the_datastore_that_
 
 
 @pytest.mark.parametrize("role", WITH_HOST_KINDS)
-def test_the_text_and_the_json_of_the_pack_say_that_the_datastore_holds_the_table(host: Path, plain: Path, recipe_table: RecipeTable, role: str) -> None:
+def test_the_text_and_the_json_of_the_pack_say_that_the_datastore_holds_the_table(host: Path, recipe_table: RecipeTable, role: str) -> None:
     start = _plain_start(role, host)
     pack = build_pack(graph_of(host), recipe_table, role, start)
     assert f"{TABLE} ({DATASTORE})" in _printed(host, recipe_table, role)
@@ -495,6 +495,38 @@ def test_the_sections_of_the_example_as_it_is_have_no_context_section_and_the_da
     stock = next(section for section in recipe_table.sections if section.name == OBLIGATIONS)
     widened = next(section for section in placed.sections if section.name == OBLIGATIONS and "16a" in section.roles)
     assert [hop.kinds for hop in widened.hops if hop.direction == "parent"] == [hop.kinds | {"datastore"} for hop in stock.hops if hop.direction == "parent" and hop.kinds]
+
+
+# --- fix round 2, RR2 #6: a context node of an extension that constrains a node of the pack is among its constraints ------------
+
+RULE = "ret-member-credential-purge"
+CONSTRAINTS = "constraints"
+
+
+def _the_rule_constrains(host: Path, target: str) -> None:
+    edit(host, DATA_PLACE, lambda document: document["retention_rules"][0].update(constrains=[target]))
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_retention_rule_that_constrains_the_refined_table_is_among_the_constraints_of_its_pack(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """Design 936 (the "Context packs" row lists constraints) and the lead's ruling: a context node of an extension that
+    ``constrains`` a node of the pack is in the pack's constraints, as an invariant or an NFR that constrains it is."""
+    _the_rule_constrains(host, TABLE)
+    if role == "16b":
+        _plan_the_table(host)
+    start = TABLE_ITEM if role == "16b" else _start(graph_of(host), role)
+    sections = _sections(host, recipe_table, role, start)
+    assert RULE in sections[CONSTRAINTS], sections
+    assert [name for name, ids in sections.items() if RULE in ids] == [CONSTRAINTS]  # in that section only
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_a_retention_rule_that_constrains_a_table_outside_the_pack_is_not_in_it(host: Path, recipe_table: RecipeTable, role: str) -> None:
+    """The example as it is: the rule constrains the parked table, which no criterion refines; nothing reaches the rule."""
+    if role == "16b":
+        _plan_the_table(host)
+    start = TABLE_ITEM if role == "16b" else _start(graph_of(host), role)
+    assert RULE not in _everything(_sections(host, recipe_table, role, start))
 
 
 # --- fix round 1, F10: a section is added for what an OBLIGATION kind links to, and for nothing else ---------------------------

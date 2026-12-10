@@ -157,7 +157,7 @@
                 },
                 "token_policy": {
                   "$ref": "vc:core:atoms#kebabId",
-                  "description": "The id of the token policy whose tokens the mail carries. A plain field, not a link: a dependency between kinds of the extensions is data."
+                  "description": "The id of the token policy whose tokens the mail carries. A plain field, not a link: the ruling that makes a dependency a plain field covers two items of one extension, and no verb of the design states a dependency on an item of another extension (a question filed for the design); as data it gets no lock entry and no check of the id."
                 },
                 "verified_by": {
                   "type": "array",

@@ -27,6 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from specdev_tools.core.constants import SEED_MANIFEST_FILE
+from specdev_tools.core.host_schemas import in_place
 from specdev_tools.registry.annotations import (
     AnnotationDecls,
     SchemaReader,
@@ -39,10 +40,6 @@ _STEP_PREFIX = re.compile(r"^([0-9]{2}[a-z]?)_")
 
 #: The seed manifest is the one external (non-step) host: its kind sits at the top of the graph.
 SEED_SCHEMA_BASENAME = "seed_manifest.schema.json"
-
-_BRANCH_KEYS = ("allOf", "anyOf", "oneOf")
-_COND_KEYS = ("if", "then", "else")
-
 
 def step_of_schema_file(basename: str) -> str | None:
     """Numeric step prefix of a schema file name (``02a_delivery.schema.json`` -> ``02a``)."""
@@ -265,13 +262,8 @@ class HostWalk:
             hit = self.refs.resolve(ref, uri, node)  # the holder gives the base its nested "$id" sets
             if hit is not None:
                 self._visit(hit[0], hit[1], rel, scope, fname)
-        for key in _BRANCH_KEYS:
-            branches = node.get(key)
-            if isinstance(branches, list):
-                for b in branches:
-                    self._visit(b, uri, rel, scope, None)
-        for key in _COND_KEYS:
-            self._visit(node.get(key), uri, rel, scope, None)
+        for _keyword, _pointer, branch in in_place(node):
+            self._visit(branch, uri, rel, scope, None)
         props = node.get("properties")
         if isinstance(props, dict):
             for name, sub in props.items():

@@ -14,12 +14,13 @@ Each expectation is a sentence of that text, written before the run:
 * move 1: the prose-id proposer lists the id with the field that takes it; ``json patch --id`` writes the field and its
   lock entry; the reworded text names no id; ``triage --resolve`` closes the item;
 * move 2: the data file moved, the old-place line is gone, and its open item is counted (W630);
-* move 3: with the schema file written the data file is judged by it, and the 1.1.1 item is refused (``'about' is a
-  required property``);
+* move 3: with the schema file written (as prompt 13's rules ask: the step base, ``unevaluatedProperties: false``) the
+  data file is judged by it: the four fields of the step base a 1.1.1 data file lacks are each refused, the one
+  ``json patch --batch`` the text gives adds them, and the 1.1.1 item is refused (``'about' is a required property``);
 * move 4: ``json delete --id`` removes the item, and ``spec-check --step 13`` ends ``RESULT: CLEAR``.
 
-One text gap, reported (hand-back B_RFIX_B): ``git mv`` into ``spec/extensions/`` fails while the folder does not exist,
-and a 1.1.1 host has none; the test makes the folder first.
+Move 2 makes the folder first (``mkdir -p spec/extensions``, as the text says): a 1.1.1 host has none, and ``git mv``
+into a folder that does not exist fails.
 """
 from __future__ import annotations
 
@@ -62,14 +63,24 @@ SCHEMA = {
     "$id": f"vc:{ENTRY}",
     "title": "Barcode labels",
     "type": "object",
+    "allOf": [{"$ref": "vc:core:step-base"}],
+    "unevaluatedProperties": False,
     "required": SECTIONS,
     "properties": {
-        "$schema": {"type": "string"},
         **{section: {"type": "array", "items": {"type": "object"}} for section in SECTIONS},
         "ambiguities": {"$ref": "vc:core:collections#ambiguityList"},
     },
 }
-"""Move 3: a schema that declares no kind ("its data file is validated and none of its items is a node"), with the list of open items declared as the text says."""
+"""Move 3: a schema written to prompt 13's rules (the step base, ``unevaluatedProperties: false``) that declares no kind
+("its data file is validated and none of its items is a node"), with the list of open items declared as the text says."""
+STEP_BASE = ["id", "owner", "created_at", "canonical_refs_used"]
+STEP_BASE_OPS = [
+    {"op": "patch", "path": ".id", "value": "ext-barcode-labels"},
+    {"op": "patch", "path": ".owner", "value": "product"},
+    {"op": "patch", "path": ".created_at", "value": "2026-12-03T00:00:00Z"},
+    {"op": "patch", "path": ".canonical_refs_used", "value": []},
+]
+"""Move 3: the operations the text gives for the four fields of the step base, with values of this host."""
 REWORDED = "The desk app prints a barcode label for every tool; the checkout requirement needs the label format and no core step describes a print layout."
 
 
@@ -122,12 +133,15 @@ def life(tmp_path_factory: pytest.TempPathFactory) -> Life:
     item = next(entry["id"] for entry in read(host / "spec" / "extras" / "migration" / "worklist.json")["items"] if entry["about"] == ENTRY)
     life("resolve", "align", "triage", "spec", "--resolve", item, "--note", f"linked {FR} in justified_by; reworded the justification", git_root_only=True)
     _gate(life, "gate after move 1")
-    # move 2: the data file to the extensions folder (the folder made first: the text gap)
+    # move 2: the data file to the extensions folder (the folder made first, as the text says)
     (host / "spec" / "extensions").mkdir()
     life.seen["git mv"] = subprocess.run(["git", "-C", str(host), "mv", f"spec/{OLD_PLACE}", f"spec/{NEW_PLACE}"], capture_output=True, text=True).returncode
     _gate(life, "gate after move 2")
-    # move 3: the schema file
+    # move 3: the schema file, then the four fields of the step base in one write
     write(host / "spec" / SCHEMA_PLACE, SCHEMA)
+    _gate(life, "gate after the schema")
+    write(host / "step_base_ops.json", STEP_BASE_OPS)
+    life("step base", "json", "patch", f"spec/{NEW_PLACE}", "--batch", "step_base_ops.json")
     _gate(life, "gate after move 3")
     # move 4: the open item
     life("delete", "json", "delete", "--id", ITEM)
@@ -173,6 +187,16 @@ def test_move_2_moves_the_file_and_its_open_item_is_counted(life: Life) -> None:
     # one cause, one finding: the schema still missing is the entry's "has no schema" alone, not also an E520 on the data file
     assert [line for line in lines if "E520" in line] == [next(line for line in lines if f"Extension '{ENTRY}' has no schema" in line)], lines
     assert len(lines) == 2, lines
+
+
+def test_move_3_the_schema_asks_the_step_base_fields_and_the_batch_the_text_gives_adds_them(life: Life) -> None:
+    lines = _own_lines(life.runs["gate after the schema"])
+    for name in STEP_BASE:
+        assert any("E520" in line and f"{NEW_PLACE}:: '{name}' is a required property" in line for line in lines), (name, lines)
+    assert life.runs["step base"].code == 0, life.runs["step base"].text
+    after = _own_lines(life.runs["gate after move 3"])
+    assert not any("is a required property" in line and "ambiguities" not in line for line in after), after
+    assert {name: read(life.host / "spec" / NEW_PLACE)[name] for name in STEP_BASE} == {op["path"][1:]: op["value"] for op in STEP_BASE_OPS}
 
 
 def test_move_3_judges_the_data_file_by_its_schema_and_refuses_the_item_of_the_1_1_1_shape(life: Life) -> None:

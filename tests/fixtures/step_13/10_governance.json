@@ -13,7 +13,8 @@
   "canonical_refs_used": [
     {
       "id": "cn:core:governance_label:mandatory",
-      "kind": "governance_label"
+      "kind": "governance_label",
+      "version": "1.0.0"
     }
   ]
 }

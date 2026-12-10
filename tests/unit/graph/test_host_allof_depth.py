@@ -15,7 +15,19 @@ import pytest
 from ._extension import SCHEMA_PLACE, TABLE, edit, extension_host, graph_of, tables
 
 DEPTHS = (1, 40)
-"""No chain beyond the one level of the example, and a chain deeper than any limit a reader of the schema might keep."""
+"""No chain beyond the one level of the example, and a chain deeper than any limit a reader of the schema might keep
+(R1 ruled a right schema of 33 levels and more must be accepted)."""
+LIMIT = 100
+"""The levels of objects and arrays a schema file may go down (RR3 #9, the lead's ruling): the one bound on a schema,
+with none of ``allOf`` below it.  A level of ``allOf`` is two levels of the file (a list and its object)."""
+
+
+def _depth(value: Any) -> int:
+    if isinstance(value, dict):
+        return 1 + max(map(_depth, value.values()), default=0)
+    if isinstance(value, list):
+        return 1 + max(map(_depth, value), default=0)
+    return 0
 
 
 def _nested(depth: int, bottom: dict[str, Any]) -> dict[str, Any]:
@@ -30,6 +42,7 @@ def _id_at_depth(depth: int):
         item = tables(schema)["items"]
         bottom = {"properties": {"table_id": item["properties"].pop("table_id")}, "required": item.pop("required")}
         item.setdefault("allOf", []).append(_nested(depth, bottom))
+        assert _depth(schema) <= LIMIT, _depth(schema)
     return change
 
 
@@ -37,6 +50,7 @@ def _required_at_depth(depth: int):
     def change(schema: dict[str, Any]) -> None:
         item = tables(schema)["items"]
         item.setdefault("allOf", []).append(_nested(depth, {"required": item.pop("required")}))
+        assert _depth(schema) <= LIMIT, _depth(schema)
     return change
 
 

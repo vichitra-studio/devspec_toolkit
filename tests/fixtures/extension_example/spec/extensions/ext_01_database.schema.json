@@ -223,7 +223,7 @@
     "retention_rules": {
       "type": "array",
       "minItems": 1,
-      "description": "How long the rows of a table are kept and what happens to them then. A rule states a rule over the table it names: it constrains it (design 4.4).",
+      "description": "How long the rows of a table are kept and what happens to them then: context, not an obligation. A rule states a rule over the table it names: it constrains it (design 4.4), and it is listed among the constraints of the packs that hold the table.",
       "x-node": {
         "kind": "retention-rule",
         "role": "context",
@@ -256,7 +256,7 @@
           "rule": {
             "type": "string",
             "minLength": 1,
-            "description": "How long the rows are kept and what happens to them then, as one sentence that a test can verify."
+            "description": "How long the rows are kept and what happens to them then, in one sentence: context the coder of the table reads in its pack, not an obligation (a rule a verifier must prove is an item of an obligation kind, with verified_by)."
           },
           "lifecycle": {
             "$ref": "vc:core:graph#lifecycle",

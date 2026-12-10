@@ -99,6 +99,8 @@ NOT_JUDGED_WARNINGS: tuple[str, ...] = ()
 VERBS = ("derives_from", "relies_on", "constrains", "verified_by")
 """The link fields of the two schemas: ``relies_on`` names a third party only, and an item held by another is nested in it (design 4.4)."""
 PLAIN_FIELDS = ("signing_secret", "signing_key", "token_policy")
+PLAIN_POLICY = PLAIN_FIELDS[2]
+"""The plain field of a delivery rule that names the token policy of the first extension (required by the rule item)."""
 """The fields that name a node of the extensions without being a link (no ``x-link``): data, never a lock entry."""
 SECTIONS = ("key_material", "policies", "channels")
 """The top-level sections of the two data files that hold nodes."""
@@ -374,7 +376,8 @@ LABEL_1, LABEL_2 = "cn:core:governance_label:security", "cn:core:governance_labe
 
 def _stage5b(stages: Stages) -> Session:
     """Removal in the order the text gives (prompt 13, "Order Of The Commands", "Later edits", "Removing an extension"), step by
-    numbered step, for the first extension (the rules of the second name its policy in a plain field, no link), on a branch of the state stage 4 leaves.
+    numbered step, for the first extension (the rules of the second name its policy in a required plain field, no link: step 1
+    takes it out of the schema, then out of each rule), on a branch of the state stage 4 leaves.
 
     Where the bullet names a command, that command is run as written; where it names none (the schema edit of step 1, the label
     of step 4), the edit is the plain one.  ``specdev stale`` is run after every numbered step: the text says the graph can be read.
@@ -388,10 +391,24 @@ def _stage5b(stages: Stages) -> Session:
         s("uses_before", "node", "show", *EXTENSION_1[1:], "--json")
 
         # (1) What uses its nodes goes first: each criterion that refines one of its obligations.  No other extension links to
-        # one of its kinds, so the second half of the step has nothing to do: the rules name the policy in a plain field, which
-        # is data, not a link, and the text says nothing of it.
+        # one of its kinds; the rules of the other extension name the policy in the plain field `token_policy`, which no other
+        # node takes the place of, so the field is taken out as the text says: out of the schema file first (`properties` and
+        # `required` of the rule item, a plain edit: the text names no command), then out of each rule with the delete it names.
         for found in (TC_VALIDITY, TC_EXPIRED, TC_REDEEMED):
             s(f"delete_{found}", "json", "delete", "--id", found)
+        s("delete_field_while_required", "json", "delete", f"spec/{D2}", f".channels[0].delivery_rules[0].{PLAIN_POLICY}", roots=REPO)
+
+        def drop_the_field(schema: dict[str, Any]) -> None:
+            rule_item = schema["properties"]["channels"]["items"]["properties"]["delivery_rules"]["items"]
+            del rule_item["properties"][PLAIN_POLICY]
+            rule_item["required"].remove(PLAIN_POLICY)
+
+        schema = read(spec / S2)
+        drop_the_field(schema)
+        (spec / S2).write_text(json.dumps(schema, indent=2) + "\n", encoding="utf-8")
+        for index, _rule in enumerate(read(spec / D2)["channels"][0]["delivery_rules"]):
+            s(f"delete_field_{index}", "json", "delete", f"spec/{D2}", f".channels[0].delivery_rules[{index}].{PLAIN_POLICY}", roots=REPO)
+        s.notes["naming_the_policy"] = [rule["rule_id"] for rule in read(spec / D2)["channels"][0]["delivery_rules"] if PLAIN_POLICY in rule]
         s("stale_1", "stale", "--json")
         s("uses_after", "node", "show", *EXTENSION_1[1:], "--json")
 
@@ -1046,10 +1063,13 @@ def test_stage_5b_an_extension_is_removed_in_the_order_of_the_text_and_the_graph
     base, s = _baseline(stages), _stage5b(stages)
     x = Expectations("stage 5b (removal in the order of the text)")
 
+    # Taking the plain field out of the rules makes no link suspect: design 4.5, "Content hash contents", the contract fields
+    # and the node's own outgoing link ids; `token_policy` is neither (no x-link, not in the contract of delivery-rule).
+
     def read_at(name: str, step: str) -> None:
         done = s[name]
         x.exits(done, 0, f"the graph is read after step {step}")
-        x.equal(f"after step {step} stale lists no link: nothing that stays links to the extension", suspect_total(done), 0)
+        x.equal(f"after step {step} stale lists no link: nothing that stays links to the extension, and a plain field is in no content hash", suspect_total(done), 0)
 
     # The instrument of step 1: `links in` of node show says what still uses a node.
     x.exits(s["uses_text"], 0)
@@ -1066,6 +1086,12 @@ def test_stage_5b_an_extension_is_removed_in_the_order_of_the_text_and_the_graph
         done = s[f"delete_{found}"]
         x.exits(done, 0)
         x.equal(f"the delete of {found} removes its lock entries and breaks nothing", (sorted(lock_entries(done, "removed")), broken(done)), (sorted([(found, "refines", REFINED[found]), (found, "verified_by", verifier)]), []))
+    done = s["delete_field_while_required"]
+    x.exits(done, 1, "the schema still requires the plain field")
+    x.says(done, f"'{PLAIN_POLICY}' is a required property", what="the delete of a field the schema requires")
+    for index in range(3):
+        x.exits(s[f"delete_field_{index}"], 0)
+    x.equal("after the schema edit and the three deletes no rule names the policy", s.notes["naming_the_policy"], [])
     read_at("stale_1", "1")
     x.equal("after step 1 nothing outside the extension uses a node of it", _users_from_outside(s["uses_after"]), {node: set() for node in EXTENSION_1[1:]})
 

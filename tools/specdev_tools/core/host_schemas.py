@@ -381,13 +381,33 @@ def _signature(folder: str, schema_files: tuple[str, ...]) -> tuple:
     return tuple(parts)
 
 
-_TOO_DEEP = "is nested too deep to be read: its objects and arrays go down more levels than the toolkit can follow"
+MAX_DEPTH = 100
+"""The levels of objects and arrays an extension schema file may go down (its top object is level 1).  Every reader of
+the schema (the meta-schema check, the validator, the walks of the kinds and of the references) recurses once or more per
+level, so the one bound on the file is the bound on each of them.  Measured under the default stack of 1000 frames, with
+``spec-check``, ``validate-all`` and ``stale`` run inside a test: the costliest nesting, one schema keyword per level
+(``not``, about eight frames a level in the meta-schema check), ends in RecursionError from 117 levels; ``properties``
+from about 185, a keyword no reader walks past 300.  100 keeps that margin and holds 40 levels of ``allOf`` at an item
+(two levels of the file each)."""
+_TOO_DEEP = f"is nested too deep to be read: its objects and arrays go down more than the {MAX_DEPTH} levels the toolkit follows"
+
+
+def _deeper_than(value: Any, limit: int) -> bool:
+    """Whether the objects and arrays of *value* go down more than *limit* levels (read without recursion)."""
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        node, level = stack.pop()
+        if isinstance(node, dict | list):
+            if level > limit:
+                return True
+            stack.extend((child, level + 1) for child in (node.values() if isinstance(node, dict) else node))
+    return False
 
 
 def _read_schema(path: str) -> tuple[Any, str | None]:
     """The document of the schema file *path* and, when it cannot serve as a schema, the reason (``None`` when it can).
 
-    A file nested too deep to be read or checked gives no document: no other reader may walk it either.
+    A file nested deeper than ``MAX_DEPTH`` gives no document: no reader walks it.
     """
     try:
         with open(path, encoding="utf-8") as handle:
@@ -396,7 +416,9 @@ def _read_schema(path: str) -> tuple[Any, str | None]:
         return None, f"cannot be read: {error.strerror or error}"
     except ValueError as error:  # json.JSONDecodeError and UnicodeDecodeError
         return None, f"is not JSON: {error}"
-    except RecursionError:
+    except RecursionError:  # deeper than the JSON decoder follows, so deeper than MAX_DEPTH
+        return None, _TOO_DEEP
+    if _deeper_than(document, MAX_DEPTH):
         return None, _TOO_DEEP
     if not isinstance(document, dict):
         return document, 'is not a JSON object: an extension schema must be a JSON object with an "$id"'
@@ -411,8 +433,6 @@ def _read_schema(path: str) -> tuple[Any, str | None]:
     except SchemaError as error:
         where = "/".join(str(part) for part in error.absolute_path)
         return document, f"is not a valid JSON Schema: {error.message}" + (f" (at /{where})" if where else "")
-    except RecursionError:
-        return None, _TOO_DEEP
     return document, None
 
 
@@ -457,29 +477,68 @@ def pointer_token(token: str) -> str:
     return token.replace("~", "~0").replace("/", "~1")
 
 
-def _subschemas(node: Any, pointer: str, base: str) -> Iterator[tuple[str, str, dict[str, Any]]]:
+def id_uri(base: str, value: str) -> str:
+    """The URI a ``$id`` of *value* gives its schema where the base URI *base* is in force: *value* read against *base*,
+    an empty fragment dropped, as ``referencing`` reads it (``Resource.id`` strips the ``#``, the crawl and the resolver
+    join it to the base).  ``"vc:core:step-base#"`` names ``vc:core:step-base``."""
+    return urljoin(base, value.rstrip("#"))
+
+
+def _subschemas(node: Any, pointer: str, base: str, *, everywhere: bool = False, own_id: bool = True) -> Iterator[tuple[str, str, dict[str, Any]]]:
     """Every schema of *node* that is an object, *node* first, in document order: (its JSON pointer, the base URI in force there, the schema).
 
     *pointer* and *base* are those of *node*.  A ``$id`` below the top sets the base of its schema and of everything
-    under it (JSON Schema 2020-12 §8.2.1), as ``referencing`` sets it.
+    under it (JSON Schema 2020-12 §8.2.1), as ``referencing`` sets it (``id_uri``).  With *everywhere*, every object
+    below a keyword that holds a value (``x-defs``, ``default`` ...) is listed too: a JSON pointer may name it, and the
+    validator then reads it as a schema with the base in force at the keyword (its own ``$id`` is not read there,
+    *own_id*; the subschemas under it are subschemas again).
     """
     if not isinstance(node, dict):
         return
-    if pointer and isinstance(node.get("$id"), str):
-        base = urljoin(base, node["$id"])
+    if pointer and own_id and isinstance(node.get("$id"), str):
+        base = id_uri(base, node["$id"])
     yield pointer, base, node
-    for key in _IN_SUBVALUES:
-        value = node.get(key)
-        if isinstance(value, dict):
+    for key, value in node.items():
+        at = f"{pointer}/{pointer_token(str(key))}"
+        if key in _IN_SUBVALUES and isinstance(value, dict):
             for name, sub in value.items():
-                yield from _subschemas(sub, f"{pointer}/{pointer_token(key)}/{pointer_token(str(name))}", base)
-    for key in _IN_SUBARRAY:
-        value = node.get(key)
-        if isinstance(value, list):
+                yield from _subschemas(sub, f"{at}/{pointer_token(str(name))}", base, everywhere=everywhere)
+        elif key in _IN_SUBARRAY and isinstance(value, list):
             for index, sub in enumerate(value):
-                yield from _subschemas(sub, f"{pointer}/{key}/{index}", base)
-    for key in _IN_VALUE:
-        yield from _subschemas(node.get(key), f"{pointer}/{key}", base)
+                yield from _subschemas(sub, f"{at}/{index}", base, everywhere=everywhere)
+        elif key in _IN_VALUE:
+            yield from _subschemas(value, at, base, everywhere=everywhere)
+        elif everywhere:
+            yield from _held(value, at, base)
+
+
+def _held(value: Any, pointer: str, base: str) -> Iterator[tuple[str, str, dict[str, Any]]]:
+    """The objects of a value no keyword makes a schema, each read as a schema where a JSON pointer names it (``_subschemas``)."""
+    if isinstance(value, dict):
+        yield from _subschemas(value, pointer, base, everywhere=True, own_id=False)
+    elif isinstance(value, list):
+        for index, member in enumerate(value):
+            yield from _held(member, f"{pointer}/{index}", base)
+
+
+IN_PLACE = ("allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas")
+"""The keywords that apply a schema to the value itself, not to a property or an item of it: the one list of them.  An
+item reached through these (or through ``$ref``) is still the item, so its properties are links of the node (the lint,
+the walk of the kinds and the graph read them alike); a definition that reaches itself through these and ``$ref``
+alone is never judged (``_self_reference``)."""
+
+
+def in_place(node: dict[str, Any]) -> Iterator[tuple[str, str, Any]]:
+    """Each schema *node* applies in place (``IN_PLACE``): (the keyword, its JSON pointer below *node*, the schema), in document order."""
+    for keyword, value in node.items():
+        if keyword not in IN_PLACE:
+            continue
+        if isinstance(value, list):
+            yield from ((keyword, f"/{keyword}/{index}", sub) for index, sub in enumerate(value))
+        elif keyword in _IN_SUBVALUES and isinstance(value, dict):
+            yield from ((keyword, f"/{keyword}/{pointer_token(str(name))}", sub) for name, sub in value.items())
+        else:
+            yield keyword, f"/{keyword}", value
 
 
 @dataclass(frozen=True)
@@ -534,7 +593,7 @@ class RefReader:
             self._places = {
                 id(node): SchemaPlace(uri, pointer, base)
                 for uri, document in self._documents.items()
-                for pointer, base, node in _subschemas(document, "", uri)
+                for pointer, base, node in _subschemas(document, "", uri, everywhere=True)
             }
         return self._places.get(id(schema))
 
@@ -563,11 +622,6 @@ class RefReader:
 
 
 # --- the references of a schema (DEVSPEC-338, DEVSPEC-339) ------------------------------------------------------------
-
-_IN_PLACE = ("allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas")
-"""The keywords that apply a schema to the instance itself (not to a property or an item of it): a definition that
-reaches itself through these and ``$ref`` alone is never judged (``_self_reference``)."""
-
 
 @dataclass(frozen=True)
 class _Refs:
@@ -603,7 +657,8 @@ def _taken_id(name: str, named: Mapping[str, str], documents: Mapping[str, tuple
     """Why a ``$id`` inside the schema file *name* gives its schema a URI another schema has; ``None`` when none does.
 
     A URI names one schema: the crawl of the validator's registry would put the inner schema in the place of the other
-    (a toolkit schema, then read so for every step file; another extension's; the file's own).  The words are those of a
+    (a toolkit schema, then read so for every step file; another extension's; the file's own; another inner schema of the
+    file).  The words are those of a
     wrong ``$id`` at the top (``_wrong_id``), with the pointer of the ``$id``.
     """
     own = documents[name][2]
@@ -620,17 +675,18 @@ def _taken_id(name: str, named: Mapping[str, str], documents: Mapping[str, tuple
                 f'has at {pointer} the "$id" {taken[uri]} ("{uri}"); a "$id" inside a file gives its schema that URI, '
                 "and a URI names one schema: remove it, or give it a URI no other schema has"
             )
+        taken[uri] = f"of the schema at {pointer.removesuffix('/$id')} of this file"
     return None
 
 
 def _wording_of(keywords: list[str]) -> str:
     """The keywords a loop runs through, for its words: the ones that apply in place, or the reference keyword alone."""
-    in_place = [word for word in keywords if word not in _REF_KEYWORDS]
-    return " and ".join(dict.fromkeys(in_place or keywords))
+    applying = [word for word in keywords if word not in _REF_KEYWORDS]
+    return " and ".join(dict.fromkeys(applying or keywords))
 
 
 def _self_reference(uri: str, documents: Mapping[str, Any]) -> str | None:
-    """The reason when a definition of the schema *uri* refers to itself in place (``_IN_PLACE``); ``None`` when none does.
+    """The reason when a definition of the schema *uri* refers to itself in place (``IN_PLACE``); ``None`` when none does.
 
     *documents* maps a URI to its document: *uri* alone for the file by itself, every extension schema of the folder
     for a loop that runs through another file too (``_folder_loop``).  Such a definition applies to an instance again
@@ -653,10 +709,7 @@ def _self_reference(uri: str, documents: Mapping[str, Any]) -> str | None:
             hit = reader.target(ref, at.base, node) if isinstance(ref, str) and at is not None else None
             if hit is not None and isinstance(hit[0], dict):
                 found.append((hit[0], keyword, SchemaPlace(at.document, f"{at.pointer}/{keyword}", at.base)))
-        for keyword in _IN_PLACE:
-            value = node.get(keyword)
-            branches = value if isinstance(value, list) else value.values() if keyword in _IN_SUBVALUES and isinstance(value, dict) else [value]
-            found.extend((branch, keyword, None) for branch in branches if isinstance(branch, dict))
+        found.extend((branch, keyword, None) for keyword, _pointer, branch in in_place(node) if isinstance(branch, dict))
         return found
 
     def place(at: SchemaPlace) -> str:

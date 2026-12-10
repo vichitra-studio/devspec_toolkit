@@ -31,7 +31,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 # Entry-key registry — deterministic id-field lookup per spec file.
 from specdev_tools.core import entry_key_registry as _ekreg
-from specdev_tools.core.host_schemas import find_host_schemas, schema_place_of, schema_uri_problem, spec_root_of
+from specdev_tools.core.host_schemas import RefReader, find_host_schemas, schema_place_of, schema_uri_problem, spec_root_of
 from specdev_tools.core.schema_nav import effective_schema as _schema_nav_effective_schema
 from specdev_tools.core.schema_validate import (
     NoSchemaError,
@@ -168,7 +168,7 @@ def run_jq(args: List[str], input_data: Optional[str] = None, file_path: Optiona
 # --- Schema Resolution ---
 
 def build_id_index(schema_dir: str, spec_root: Optional[str] = None) -> Dict[str, str]:
-    """Scan schema dir once, build {$id: file_path} mapping from all *.schema.json files.
+    """Scan schema dir once, build {$id: file_path} mapping from all *.schema.json files (``schema_documents``).
 
     Also scans a sibling canon/ directory if it exists, so that canon schema
     $id values (vc:canon:kind, vc:canon:aliases) are indexed for $ref resolution.
@@ -180,6 +180,12 @@ def build_id_index(schema_dir: str, spec_root: Optional[str] = None) -> Dict[str
     ``find_host_schemas`` as its documents, as the step-13 validator hands it (``SchemaRegistry.store``): an extension
     schema with a ``$ref`` whose pointer into a toolkit schema names nothing is refused here too, and not indexed.
     """
+    return schema_documents(schema_dir, spec_root)[0]
+
+
+def schema_documents(schema_dir: str, spec_root: Optional[str] = None) -> Tuple[Dict[str, str], Dict[str, Any]]:
+    """``({$id: file path}, {$id: document})`` of the toolkit's schemas and the accepted extension schemas of
+    *spec_root*, read once: the index of ``build_id_index`` and the documents ``schema_ref_resolver`` reads in."""
     index = {}
     documents: Dict[str, Any] = {}
     # Primary: schema/**/*.schema.json
@@ -206,40 +212,23 @@ def build_id_index(schema_dir: str, spec_root: Optional[str] = None) -> Dict[str
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):
                 continue
 
-    index.update(find_host_schemas(spec_root, documents).paths)
-    return index
+    found = find_host_schemas(spec_root, documents)
+    index.update(found.paths)
+    documents.update({uri: accepted.schema for uri, accepted in found.accepted.items()})
+    return index, documents
 
 
-def resolve_ref(ref: str, id_index: Dict[str, str], cache: Dict[str, dict]) -> Optional[dict]:
-    """Resolve a vc: URN $ref to its schema definition.
+def schema_ref_resolver(documents: Dict[str, Any], uri: str) -> Callable[[dict], Optional[dict]]:
+    """The ``resolve_ref`` of ``schema_nav.effective_schema`` for the schema *uri* of *documents*: each ``$ref`` read by
+    ``host_schemas.RefReader``, as the validator reads it (the base in force where it stands, its pointer
+    percent-decoded, a schema named by a nested ``$id``); ``None`` for a ``$ref`` that names nothing."""
+    reader = RefReader(documents)
 
-    Returns the resolved schema fragment, or None if unresolvable.
-    Local refs (#/$defs/...) return None — caller handles those.
-    """
-    if ref.startswith('#/'):
-        return None  # local ref — handled by caller
+    def resolve(node: dict) -> Optional[dict]:
+        hit = reader.target(node["$ref"], uri, node) if isinstance(node.get("$ref"), str) else None
+        return hit[0] if hit is not None and isinstance(hit[0], dict) else None
 
-    base, _, fragment = ref.partition('#')
-    file_path = id_index.get(base)
-    if not file_path:
-        return None
-
-    if file_path not in cache:
-        try:
-            with open(file_path, 'r', encoding='utf-8') as f:
-                cache[file_path] = json.load(f)
-        except (json.JSONDecodeError, OSError):
-            return None
-
-    schema = cache[file_path]
-    if not fragment:
-        return schema  # whole-schema ref
-
-    # Resolve by $anchor match in $defs
-    for _, def_schema in schema.get('$defs', {}).items():
-        if isinstance(def_schema, dict) and def_schema.get('$anchor') == fragment:
-            return def_schema
-    return None
+    return resolve
 
 
 def find_schema_dir(repo_root: Optional[str] = None) -> Optional[str]:
@@ -1293,10 +1282,9 @@ def json_schema_discovery(
     if mismatch:
         raise JsonUtilsError(f"Could not resolve schema for {file_path}: {mismatch}.")
 
-    # Build index once — shared between resolve_schema_path and ref resolution
+    # Read the schemas once: shared between resolve_schema_path and ref resolution
     schema_dir = find_schema_dir(repo_root)
-    id_index = build_id_index(schema_dir, spec_root or spec_root_of(file_path)) if schema_dir else {}
-    ref_cache: Dict[str, dict] = {}
+    id_index, documents = schema_documents(schema_dir, spec_root or spec_root_of(file_path)) if schema_dir else ({}, {})
 
     schema_path = resolve_schema_path(file_path, repo_root=repo_root, id_index=id_index)
     if not schema_path:
@@ -1313,22 +1301,12 @@ def json_schema_discovery(
             "Make sure it has a $schema field and the schema directory is accessible."
         )
 
-    with open(schema_path, 'r', encoding='utf-8') as f:
-        schema = json.load(f)
-
-    def _resolve_node(node: dict) -> Optional[dict]:
-        """Resolve a single $ref node."""
-        if not isinstance(node, dict) or '$ref' not in node:
-            return node
-        ref = node['$ref']
-        # Local ref: look up in current schema's $defs
-        if ref.startswith('#/$defs/'):
-            def_name = ref.split('/')[-1]
-            resolved = schema.get('$defs', {}).get(def_name)
-            return resolved if resolved else None
-        # URN ref: resolve via $id index
-        resolved = resolve_ref(ref, id_index, ref_cache)
-        return resolved if resolved else None
+    uri = declared.get("$schema") if isinstance(declared, dict) else None
+    schema = documents.get(uri) if isinstance(uri, str) else None
+    if not isinstance(schema, dict):
+        with open(schema_path, 'r', encoding='utf-8') as f:
+            schema = json.load(f)
+    _resolve_node = schema_ref_resolver(documents, uri if isinstance(uri, str) else "")
 
     # Get the effective root schema (resolves allOf at root level)
     effective_root = _effective_schema(schema, _resolve_node)

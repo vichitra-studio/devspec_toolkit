@@ -103,3 +103,27 @@ def test_another_verb_to_a_kind_of_the_extension_gets_no_such_line(host: Path) -
         edit(host, SCHEMA_PLACE, lambda schema, verb=verb: table_fields(schema).pop(verb, None))
     edit(host, SCHEMA_PLACE, _link_field("constrains", ["datastore"]))
     graph_of(host)
+
+
+ROLES_WAY = {
+    # RR1 #10: a role adds the host kinds of that role, and a host kind is a context or an obligation: never a verifier
+    # nor a third party, so ``roles`` on these verbs widens them past their rule
+    "verified_by": ("fixture", "verifier", "verified_by names what proves the item, and the kinds that prove are the verifiers fixture and job"),
+    "relies_on": ("third-party", "third party", f"relies_on names a third party the behaviour depends on, {WAY_OUT}"),
+    "part_of": ("third-party", "third party", f"part_of bundles third parties, {WAY_OUT}"),
+}
+
+
+@pytest.mark.parametrize("verb", sorted(ROLES_WAY))
+def test_roles_on_a_verb_with_a_target_rule_is_one_line_on_the_schema_file(host: Path, verb: str) -> None:
+    kind, one, tail = ROLES_WAY[verb]
+
+    def change(schema: dict[str, Any]) -> None:
+        _link_field(verb, [kind])(schema)
+        table_fields(schema)[verb]["x-link"]["roles"] = ["obligation-system"]
+
+    edit(host, SCHEMA_PLACE, change)
+    error = refusal(host)
+    assert (error.code, error.owner) == ("E520", STEP_13)
+    words = f"{_place(host, verb)}: the x-link {verb} names the roles 'obligation-system', and the kinds of a role are no {one}: {tail}"
+    assert [line for line in lines(error) if f"the x-link {verb}" in line] == [words], lines(error)
