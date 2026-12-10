@@ -3342,8 +3342,8 @@ changes:
       An extension schema is refused (one step-13 E520 on the file) when a
       $id inside it takes the URI of a toolkit schema, of another schema of
       the folder or of the file itself; when its $ref reaches a refused
-      schema of the folder (the words name that file); when it is nested too
-      deep to be read; when a $dynamicRef resolves to nothing or closes an
+      schema of the folder (the words name that file); when its objects and arrays
+      go down more than 100 levels; when a $dynamicRef resolves to nothing or closes an
       in-place loop; and when a $ref into a JSON Schema meta-schema names
       nothing. The refusal of a $ref to nothing names the keyword written and
       counts the others in agreement.
@@ -3373,11 +3373,22 @@ changes:
 
   - type: fix
     description: >
+      json schema and json insert read a $ref of a schema as the validator
+      does (host_schemas.RefReader): a percent-encoded pointer and a schema
+      named by a nested $id are followed, so json schema describes the field
+      and json insert creates an absent array the schema declares there.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
       The E520 of the extension schemas lists an x-link on a property of an
       object or array below the item (ANNOT-05), whose ids were never read,
       and a verified_by whose kinds name a kind that is no verifier (only
-      fixture and job prove). A host derives_from carries built whatever its
-      x-link says, as the verb does in the toolkit. The id property of an
+      fixture and job prove), or that names roles. A host derives_from,
+      refines or mitigated_by carries built as the verb does in the toolkit,
+      and a built key that contradicts the verb is refused. The id property of an
       item is read through allOf at any depth.
     breaking: false
     migration:

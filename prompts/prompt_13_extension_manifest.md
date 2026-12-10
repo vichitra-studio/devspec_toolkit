@@ -114,7 +114,7 @@ Each entry of `extensions` has two files in `spec/extensions/`. Their names are 
 The tool finds both files by their names; nothing is registered. Every JSON file directly in `spec/extensions/` belongs to this step and must be one of the two files of a declared entry.
 
 ### The Schema File
-You write the schema file as a file; no command creates it. A worked schema for the extension `ext-01-database`, with one context kind (`database`) and one obligation kind (`entity`):
+You write the schema file as a file; no command creates it. A worked schema for the extension `ext-01-database`, with one context kind (`database`) and one obligation kind (`entity`) nested in it, since a database holds its entities:
 
 ```
 {
@@ -123,7 +123,7 @@ You write the schema file as a file; no command creates it. A worked schema for 
   "type": "object",
   "allOf": [{"$ref": "vc:core:step-base"}],
   "unevaluatedProperties": false,
-  "required": ["databases", "entities", "validation_rules"],
+  "required": ["databases", "naming_conventions", "validation_rules"],
   "properties": {
     "databases": {
       "type": "array",
@@ -131,7 +131,7 @@ You write the schema file as a file; no command creates it. A worked schema for 
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["database_id", "name", "engine", "derives_from"],
+        "required": ["database_id", "name", "engine", "derives_from", "entities"],
         "properties": {
           "database_id": {"$ref": "vc:core:atoms#kebabId"},
           "name": {"type": "string", "minLength": 1},
@@ -142,40 +142,40 @@ You write the schema file as a file; no command creates it. A worked schema for 
             "type": "array", "minItems": 1, "uniqueItems": true,
             "items": {"$ref": "vc:core:atoms#kebabId"},
             "x-link": {"kinds": ["component"], "required": true}
-          }
-        }
-      }
-    },
-    "entities": {
-      "type": "array",
-      "x-node": {"kind": "entity", "role": "obligation-system", "id": "entity_id", "contract": ["name", "fields", "database", "scope", "scope_reason"]},
-      "items": {
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["entity_id", "name", "fields", "database", "derives_from", "verified_by"],
-        "allOf": [{"$ref": "vc:core:graph#scopeReasonRule"}],
-        "properties": {
-          "entity_id": {"$ref": "vc:core:atoms#kebabId"},
-          "name": {"type": "string", "minLength": 1},
-          "fields": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-          "lifecycle": {"$ref": "vc:core:graph#lifecycle"},
-          "scope": {"$ref": "vc:core:graph#scope"},
-          "scope_reason": {"$ref": "vc:core:graph#scopeReason"},
-          "aliases": {"type": "array", "uniqueItems": true, "items": {"$ref": "vc:core:atoms#kebabId"}},
-          "derives_from": {
-            "type": "array", "minItems": 1, "uniqueItems": true,
-            "items": {"$ref": "vc:core:atoms#kebabId"},
-            "x-link": {"kinds": ["fr"], "required": true}
           },
-          "database": {"$ref": "vc:core:atoms#kebabId"},
-          "verified_by": {
-            "type": "array", "minItems": 1, "uniqueItems": true,
-            "items": {"$ref": "vc:core:atoms#kebabId"},
-            "x-link": {"kinds": ["fixture", "job"], "required": true}
+          "entities": {
+            "type": "array", "minItems": 1,
+            "x-node": {"kind": "entity", "role": "obligation-system", "id": "entity_id", "contract": ["name", "fields", "scope", "scope_reason"]},
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["entity_id", "name", "fields", "derives_from", "verified_by"],
+              "allOf": [{"$ref": "vc:core:graph#scopeReasonRule"}],
+              "properties": {
+                "entity_id": {"$ref": "vc:core:atoms#kebabId"},
+                "name": {"type": "string", "minLength": 1},
+                "fields": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+                "lifecycle": {"$ref": "vc:core:graph#lifecycle"},
+                "scope": {"$ref": "vc:core:graph#scope"},
+                "scope_reason": {"$ref": "vc:core:graph#scopeReason"},
+                "aliases": {"type": "array", "uniqueItems": true, "items": {"$ref": "vc:core:atoms#kebabId"}},
+                "derives_from": {
+                  "type": "array", "minItems": 1, "uniqueItems": true,
+                  "items": {"$ref": "vc:core:atoms#kebabId"},
+                  "x-link": {"kinds": ["fr"], "required": true}
+                },
+                "verified_by": {
+                  "type": "array", "minItems": 1, "uniqueItems": true,
+                  "items": {"$ref": "vc:core:atoms#kebabId"},
+                  "x-link": {"kinds": ["fixture", "job"], "required": true}
+                }
+              }
+            }
           }
         }
       }
     },
+    "naming_conventions": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "validation_rules": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
     "ambiguities": {"$ref": "vc:core:collections#ambiguityList"}
   }
@@ -190,7 +190,7 @@ Rules of a schema file:
 - **The role** is `context` (what the implementer reads to build: a database, a queue, a model) or `obligation-system` (what the code must satisfy and a verifier proves: an entity, a policy, a migration). No other role is accepted.
 - **Every item** declares `lifecycle` and, so that `specdev node rename` can rename it, `aliases`. An obligation item also declares `scope` and `scope_reason`, with the `scopeReasonRule` in its `allOf`.
 - **A link** is an array property of the item whose name is a link verb (`derives_from`, `part_of`, `relies_on`, `constrains`, `verified_by` and the other verbs of `vc:core:graph#linkVerb`), whose items `$ref` `vc:core:atoms#kebabId`, and that carries `x-link`: `kinds` (the kinds it may name) and `required` (the full list of keys: `docs/developers/schema-annotations.md`, "An extension schema"). A link names nodes of Steps 00 to 12, by the name of their kind: `need`, `stakeholder`, `segment`, `metric`, `scope-item`, `constraint`, `assumption`, `risk`, `capability`, `component`, `connection`, `third-party`, `environment`, `term`, `fr`, `criterion`, `api`, `api-error`, `invariant`, `nfr`, `fixture`, `edge-case`, `design-milestone`, `rule`, `threat`, `gate`, `job`, `secret` (`specdev node show <id>` prints the kind of a node after its id). It names a kind of this step (a kind of this or of another extension) only when `same_step_kinds` lists that kind too. A seed is named in `derives_from` when `kinds` lists `seed` and the seed manifest routes that seed to step 13: `specdev json patch spec/common/seed_manifest.json '.step_requirements."13"' '["<seed-id>"]'` while step 13 has no route yet, and `specdev json insert spec/common/seed_manifest.json '.step_requirements."13"' '"<seed-id>"'` once it has one (the patch replaces the list) (`E749` at the step gate until then; `step create` does not check the route).
-- **A verb keeps its meaning**: `relies_on` and `part_of` name third parties only (kind `third-party`), as in the toolkit; a field name never changes meaning. An entity names its database in the plain field `database`, with no `x-link`, not in `part_of`: to hold the nodes of an extension in another of its nodes, nest their items in its item (a kind inside a kind) when that costs no section of `required_schema_sections`, and to name a node of the extension that this one depends on, keep a plain field with no `x-link`.
+- **A verb keeps its meaning**: `relies_on` and `part_of` name third parties only (kind `third-party`), as in the toolkit; a field name never changes meaning. The nodes of an extension that another of its nodes holds are nested in its item (a kind inside a kind), as the entities of a database are above, not named in `part_of`; a node of the extension that another depends on, of a different kind and not held by it, is named in a plain field with no `x-link`.
 - **An obligation kind** declares `verified_by` to `fixture` and `job`: each of its items names there what proves it. A task criterion of Step 14 refines the item and lists one of those verifiers.
 - **Open items**: a data file holds an `ambiguities` list only when its schema declares the property, as the last line of `properties` above does.
 
@@ -208,20 +208,34 @@ The data file for the schema above. Every id in a link field is the id of an exi
       "database_id": "db-main",
       "name": "Main store",
       "engine": "postgresql",
-      "derives_from": ["api-server"]
+      "derives_from": [
+        "api-server"
+      ],
+      "entities": [
+        {
+          "entity_id": "ent-user-session",
+          "name": "user_session",
+          "fields": [
+            "session_id",
+            "user_id",
+            "expires_at"
+          ],
+          "derives_from": [
+            "fr-user-login"
+          ],
+          "verified_by": [
+            "fix-login-session-created"
+          ]
+        }
+      ]
     }
   ],
-  "entities": [
-    {
-      "entity_id": "ent-user-session",
-      "name": "user_session",
-      "fields": ["session_id", "user_id", "expires_at"],
-      "derives_from": ["fr-user-login"],
-      "database": "db-main",
-      "verified_by": ["fix-login-session-created"]
-    }
+  "naming_conventions": [
+    "Name a table in the singular, in snake_case."
   ],
-  "validation_rules": ["Check that every entity whose rows expire has an expiry field."],
+  "validation_rules": [
+    "Check that every entity whose rows expire has an expiry field."
+  ],
   "canonical_refs_used": []
 }
 ```
@@ -240,17 +254,17 @@ Later edits:
 - **A new item**: `specdev json insert --step 13 .<section> '<item>'` finds the one data file whose schema declares the section, inserts the item there (its id is minted when it has none) and writes the lock entries of its links. When two data files declare that section the command is refused and names both: insert by path, `specdev json insert spec/extensions/ext_NN_<topic>.json .<section> '<item>'`, then accept its links with `specdev attest <new-id> --yes` (`E761` until then). An item nested in an item: `specdev json insert --id <parent-id> .<list-field> '<item>'` (`--step` reaches a top-level section only).
 - **An entry is not renamed by id**: its id names both files and the `$id` of the schema. `specdev node rename` refuses (`E770`) and says how to rename it by hand.
 - **The schema file** is edited as a file. Run `specdev spec-check spec --step 13` after each edit.
-- **Removing an extension**, in this order, so that the graph can be read after every step: (1) what uses its nodes goes first: delete or re-point each task criterion that refines one of its obligations (`specdev json delete --id <criterion-id>`), and in every other extension that links to one of its kinds take the link property out of that schema file (out of `properties` of the item and out of its `required`), then the field out of each item (`specdev json delete spec/extensions/ext_MM_<topic>.json '<path of the field>'`, for example `'.<section>[0].<link field>'`, or through its holder for a nested item, `'.<section>[0].<inner section>[0].<link field>'`), and correct each plain field of another extension that names one of its nodes (`specdev json patch --id <item-id> .<field> '<value>'`): a plain field is no link, so no check reports it; (2) the entry: `specdev json delete --id <extension-id>` (the last entry of the manifest is refused, `E767`, nothing written: the message prints the one write that sets the status to `none-required`, its rationale, the entries and the labels, and the `git rm` of (3) and the `attest --prune` of (5); follow it in place of (2) to (4)); (3) its two files: `git rm spec/extensions/ext_NN_<topic>.schema.json spec/extensions/ext_NN_<topic>.json` (the step gate reports them as files no entry declares until they are gone); (4) its label out of `canonical_refs_used` of the manifest when no other entry uses it: `specdev json delete spec/13_extension_manifest.json '.canonical_refs_used[<index>]'` (`E210` at the merge gate otherwise); (5) `specdev attest --prune` (the lock entries of the links that are gone), then `specdev stale` and `specdev attest <node-id> --yes` for each holder it lists; (6) the step gates of 13 and 14. When the files are removed before the other schemas stop naming their kinds, no graph command runs (`E520`) until those schemas are corrected. `specdev node show <id>` lists under `links in` what still uses a node.
+- **Removing an extension**, in this order, so that the graph can be read after every step: (1) what uses its nodes goes first: delete or re-point each task criterion that refines one of its obligations (`specdev json delete --id <criterion-id>`), and in every other extension that links to one of its kinds take the link property out of that schema file (out of `properties` of the item and out of its `required`), then the field out of each item (`specdev json delete spec/extensions/ext_MM_<topic>.json '<path of the field>'`, for example `'.<section>[0].<link field>'`, or through its holder for a nested item, `'.<section>[0].<inner section>[0].<link field>'`), and for each plain field of another extension that names one of its nodes (a plain field is no link, so no check reports it): point it at another node with `specdev json patch --id <item-id> .<field> '"<other-id>"'`; or, when no node takes its place, take the field out as a link field is taken out: out of that schema file first (out of `properties` of the item and out of its `required`; while `required` lists it, the delete of the field is refused), then out of each item (`specdev json delete spec/extensions/ext_MM_<topic>.json '<path of the field>'`); (2) the entry: `specdev json delete --id <extension-id>` (the last entry of the manifest is refused, `E767`, nothing written: the message prints the one write that sets the status to `none-required`, its rationale, the entries and the labels, and the `git rm` of (3) and the `attest --prune` of (5); follow it in place of (2) to (4)); (3) its two files: `git rm spec/extensions/ext_NN_<topic>.schema.json spec/extensions/ext_NN_<topic>.json` (the step gate reports them as files no entry declares until they are gone); (4) its label out of `canonical_refs_used` of the manifest when no other entry uses it: `specdev json delete spec/13_extension_manifest.json '.canonical_refs_used[<index>]'` (`E210` at the merge gate otherwise); (5) `specdev attest --prune` (the lock entries of the links that are gone), then `specdev stale` and `specdev attest <node-id> --yes` for each holder it lists; (6) the step gates of 13 and 14. When the files are removed before the other schemas stop naming their kinds, no graph command runs (`E520`) until those schemas are corrected. `specdev node show <id>` lists under `links in` what still uses a node.
 
 ### What The Step Gate Refuses
 `specdev spec-check spec --step 13` reports each of these, and each message names the file and the way out:
 - An entry with no schema file or no data file; a JSON file in `spec/extensions/` that no entry declares; files there when the spec has no manifest (`E520`).
 - A schema file that is not a valid JSON Schema, whose `$id` is not the URI of its file name, or that names a dialect other than draft 2020-12 (`E520`).
 - A data file whose `$schema` is not the URI of its file name, or that does not validate against its schema (`E520`).
-- A schema with a definition that refers to itself through `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else` or `dependentSchemas`, or with a `$ref` or `$dynamicRef` that resolves to nothing, whether or not an item of the data file reaches it; a `$id` inside the file that takes the URI of another schema; a schema whose `$ref` reaches a refused schema of the folder; a schema nested too deep to be read (`E520`, one finding on the schema file, naming the place).
+- A schema with a definition that refers to itself through `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else` or `dependentSchemas`, or with a `$ref` or `$dynamicRef` that resolves to nothing, whether or not an item of the data file reaches it; a `$id` inside the file that takes the URI of another schema or of another `$id` of the same file; a schema whose `$ref` reaches a refused schema of the folder; a schema whose objects and arrays go down more than 100 levels, the top object being level 1 (`E520`, one finding on the schema file, naming the place).
 - An `x-link` on a property of an object or array below the item an `x-node` declares (`ANNOT-05`, in the `E520` of the extension schemas).
 - A name in `required_schema_sections` that is not a property of the schema (`E320`).
-- A schema whose kinds or links the graph cannot use: one `E520` lists every line to correct (a role other than `context` or `obligation-system`; `step`, `files` or `top_of_graph` set; a `contract` entry that is no property of the item, is its id or is a link field; an id property missing from `required`; a kind nested in itself; a kind of a toolkit step schema reached by `$ref`; a `verified_by` whose `kinds` names a kind that is no verifier (only `fixture` and `job` prove); a `relies_on` or `part_of` whose `kinds` names a kind that is no `third-party`; an item without `lifecycle`, or an obligation item without `scope`, `scope_reason` and the reason rule). No kind of any extension is loaded until every line is corrected.
+- A schema whose kinds or links the graph cannot use: one `E520` lists every line to correct (a role other than `context` or `obligation-system`; `step`, `files` or `top_of_graph` set; a `contract` entry that is no property of the item, is its id or is a link field; an id property missing from `required`; a kind nested in itself; a kind of a toolkit step schema reached by `$ref`; a `verified_by` whose `kinds` names a kind that is no verifier (only `fixture` and `job` prove), or that names `roles` (the kinds of a role are no verifier); a `built` key that contradicts what its verb carries (`derives_from`, `refines` and `mitigated_by` carry built, `realises` only when a CI job of step 12 holds it, every other verb none: remove the key); a `relies_on` or `part_of` whose `kinds` names a kind that is no `third-party`; an item without `lifecycle`, or an obligation item without `scope`, `scope_reason` and the reason rule). No kind of any extension is loaded until every line is corrected.
 
 ### Open Items
 A question this step cannot answer is an open item: `description`, `about` (the seed or the nodes of earlier steps the question is about; a node of this step is refused, `E702`) and `decision` when the answer is known. It goes into the manifest: `specdev json insert --step 13 .ambiguities '<item>'` (its id is minted). A question raised by one data file may stand in the `ambiguities` list at the top of that file instead, with an `id` of its own: the first item sets the list, `specdev json patch spec/extensions/ext_NN_<topic>.json .ambiguities '[<item>]'`; a further item is `specdev json insert spec/extensions/ext_NN_<topic>.json .ambiguities '<item>'`. Both lists count as open items of step 13: `W630` at the step gate, `E631` at the merge gate.
@@ -276,8 +290,8 @@ A question this step cannot answer is an open item: `description`, `about` (the 
       "extension_id": "ext-01-database",
       "title": "Database Schema Specification",
       "area_of_concern": "Data",
-      "justification": "Core spec steps lack a place for databases, entities and the validation rules over them — three dedicated schema sections are needed to cover the data domain.",
-      "required_schema_sections": ["databases", "entities", "validation_rules"],
+      "justification": "Core spec steps lack a place for databases with the entities each holds, the naming conventions and the validation rules over them — three dedicated schema sections are needed to cover the data domain.",
+      "required_schema_sections": ["databases", "naming_conventions", "validation_rules"],
       "schema_design_guidelines": "Reuse vc:core:atoms#kebabId for database and entity IDs. Each entity names the fixture or CI job that verifies it. The validation_rules section holds at least one check constraint.",
       "governance_label_ref": {
         "id": "cn:core:governance_label:mandatory",

@@ -33,8 +33,13 @@ Bash surface is restricted to these subcommand families only:
 | `specdev step create 13 <extension-id> --from <draft> --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author, author-extend | Step 13 only: create the data file `spec/extensions/ext_NN_<topic>.json` of an extension the manifest declares; E767 when the entry or its schema file is missing, or the data file exists |
 | `specdev json insert --step 13 '.<section>' '<item>' --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author-extend, fix | Step 13 only: a NEW item at the top of an extension data file: the tool finds the one data file whose schema declares the section, inserts the item and writes the lock entries of its links |
 | `specdev json insert spec/extensions/ext_NN_<topic>.json '<section-path>' '<item>' --repo-root <toolkit>` | author-extend, fix | Step 13 only: the same by path, when the `--step 13` form is refused because two data files declare the section (the refusal prints this command for each); then `attest` the new item |
-| `specdev json patch spec/13_extension_manifest.json --batch <ops-file> --repo-root <toolkit>` | author-extend | Step 13 only: the first entry of a manifest whose status is `none-required` (status, rationale and entry in one write) |
-| `specdev attest <node-id> --yes --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author-extend, fix | Step 13 only: write the lock entries of a node written by one of the two path forms above; run it when the step gate prints E761 for that node |
+| `specdev json patch spec/13_extension_manifest.json --batch <ops-file> --repo-root <toolkit>` | author-extend | Step 13 only: the first entry of a manifest whose status is `none-required`, or the removal of its last entry (status, rationale and entries in one write), as an E767 message prints it |
+| `specdev attest <node-id> --yes --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author-extend, fix | Step 13 only: write the lock entries of a node written by one of the two path forms above; run it when the step gate prints E761 for that node, or for each holder `specdev stale` lists after a removal |
+| `specdev attest --prune --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author-extend | Step 13 only: after removing an extension, drop the lock entries of the links that are gone (writes at once) |
+| `specdev json delete spec/extensions/ext_NN_<topic>.json '<field-path>' --repo-root <toolkit>` | author-extend | Step 13 only, removing an extension: take a link field out of an item of ANOTHER extension's data file, e.g. `'.<section>[0].<link field>'` |
+| `specdev json delete spec/13_extension_manifest.json '.canonical_refs_used[<index>]' --repo-root <toolkit>` | author-extend | Step 13 only, removing an extension: its label, when no other entry uses it |
+| `mkdir -p spec/extensions` and `git mv spec/<file> spec/extensions/<file>` | fix | Step 13 only: move a data file the gate reports `where 1.1.1 kept it` |
+| `git rm spec/extensions/ext_NN_<topic>.schema.json spec/extensions/ext_NN_<topic>.json` | author-extend | Step 13 only: the two files of a removed extension, after its entry is gone |
 | `specdev json patch --id <node-id> '<field-path>' '<value>'` | all | Replace a field of the node with that id |
 | `specdev json insert --id <node-id> '<array-field>' '<value>'` | all | Append to an array field of the node with that id |
 | `specdev json insert --step <NN> '<collection-path>' '<item>'` | fix/author-extend | Add a new node to a collection of step NN, e.g. `.functional_requirements` |
@@ -217,10 +222,13 @@ line of the invocation prompt. This agent reads it and branches.
    `devspec_toolkit/docs/developers/extension_schemas.md` says for that finding, and only so:
    a finding about the schema itself (the E520 that begins `the extension schemas of the spec
    folder`, one line per place with its JSON pointer; a definition that refers to itself; a
-   `"$ref"` that resolves to nothing) is corrected in that schema file with Edit; a file that is
-   missing (`has no schema`, `has no file`) is written with Write; a data file left at the top of
-   `spec/` (`where 1.1.1 kept it`) is moved, not edited, to the place the finding names
-   (`mkdir -p spec/extensions && git mv spec/<file> spec/extensions/<file>`); an E320 (a section that is not a property of
+   `"$ref"` that resolves to nothing) is corrected in that schema file with Edit. Read a finding that
+   names a missing file in this order, and take the first that matches: (a) it contains
+   `where 1.1.1 kept it`: the data file is at the top of `spec/`; move it, not edit it, to the place
+   the finding names (`mkdir -p spec/extensions && git mv spec/<file> spec/extensions/<file>`);
+   (b) it contains `has no schema`: write the schema file with Write; (c) it contains `has no file`:
+   create the data file with `specdev step create 13 <extension-id> --from .specdev/drafts/<extension-id>.json`
+   (the draft written with Write first), never with Write. An E320 (a section that is not a property of
    the schema) is corrected in the schema or in the entry, as the table says. Then the gate is
    run again. Do not return
    until the gate is clean for step NN (it does not block on upstream debt or on findings
@@ -339,14 +347,25 @@ artifact, preserving all existing content.
      characters), then run the two commands the message prints after `then run`
      (`specdev json patch ... --batch <ops-file>`, with the draft's path as `<ops-file>`, then
      `specdev attest <extension-id> --yes ...`), exactly as printed, from the host root.
-   - Removing an extension: `specdev json delete --id <extension-id> --repo-root ./devspec_toolkit --spec-root ./spec --git-root .`.
+   - Removing an extension: follow the section "Removing an extension" of prompt 13, in its order:
+     (1) what uses its nodes goes first: each task criterion that refines one of its obligations
+     (`specdev json delete --id <criterion-id>`); in every other extension whose schema links to one
+     of its kinds, the link property out of that schema file (Edit: out of `properties` of the item
+     and out of its `required`), then the field out of each item (`specdev json delete
+     spec/extensions/ext_MM_<topic>.json '<field-path>'`); and each plain field of another extension
+     that names one of its nodes, as prompt 13 says for it; (2) the entry:
+     `specdev json delete --id <extension-id> --repo-root ./devspec_toolkit --spec-root ./spec --git-root .`.
      When it is the last entry, the delete is refused with a message that begins
      `E767 the decision of 13_extension_manifest.json is extensions-required` and nothing was
      written: write the line that begins `[{` into `.specdev/drafts/step_13_ops.json`, replacing
      `<why no domain needs an extension now>` with the rationale from `intent` (at least 40
      characters), then run the three commands the message prints after `then run`, in order and
      exactly as printed (`specdev json patch ... --batch <ops-file>`, `git rm` of the extension's two
-     files, `specdev attest --prune ...`).
+     files, `specdev attest --prune ...`), and go on at (6). Otherwise: (3) `git rm` of its two files;
+     (4) its label out of `canonical_refs_used` of the manifest when no other entry uses it
+     (`specdev json delete spec/13_extension_manifest.json '.canonical_refs_used[<index>]'`);
+     (5) `specdev attest --prune`, then `specdev stale` and `specdev attest <node-id> --yes` for each
+     holder it lists; (6) the step gates of 13 and 14.
    - A new item at the top of a data file (`insert_pointer` names a section of
      `spec/extensions/ext_NN_<topic>.json`):
      `specdev json insert --step 13 '.<section>' '<item>' --repo-root ./devspec_toolkit --spec-root ./spec --git-root .`
