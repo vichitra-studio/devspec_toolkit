@@ -132,21 +132,53 @@ def test_upstream_backlog_prints_one_e520_and_exits_2_for_an_unreadable_file(
 
 # --- the baseline: its failures and its reasons -------------------------------------------------------------------
 
-def test_a_baseline_the_checks_cannot_read_is_unavailable_with_its_reason(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """``07_nfrs.json`` is ``[]`` at the merge-base and restored on the branch: no traceback, ``base: unavailable``."""
-    host = step_gate_host(tmp_path / "h")
-    good = (host / NFR_FILE).read_text(encoding="utf-8")
-    (host / NFR_FILE).write_text("[]\n", encoding="utf-8")
-    git(host, "commit", "-q", "-am", "damage the nfrs")
+def _damaged_at_the_merge_base(host: Path, place: str, text: str) -> None:
+    """*place* holds *text* at the merge-base and its own content again on the branch."""
+    good = (host / place).read_text(encoding="utf-8")
+    (host / place).write_text(text, encoding="utf-8")
+    git(host, "commit", "-q", "-am", f"damage {place}")
     start_branch(host)
-    (host / NFR_FILE).write_text(good, encoding="utf-8")
-    git(host, "commit", "-q", "-am", "restore the nfrs")
+    (host / place).write_text(good, encoding="utf-8")
+    git(host, "commit", "-q", "-am", f"restore {place}")
+
+
+def test_a_baseline_the_checks_cannot_read_is_unavailable_with_its_reason(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The checks raise on the baseline tree only: no traceback, ``base: unavailable`` and the reason.
+
+    No input is used to make them raise: each such input is a bug of the checks, fixed in its turn (07_nfrs.json as
+    ``[]`` was one until DEVSPEC-362), so one check is made to raise on the baseline tree alone."""
+    from specdev_tools.validation import step_gate_run
+
+    host = step_gate_host(tmp_path / "h")
+    start_branch(host)
+    real = step_gate_run.run_checks
+
+    def raises_on_the_baseline_tree(repo_root: str, spec_dir: str, *args: Any, **kwargs: Any) -> Any:
+        if Path(spec_dir).resolve() != (host / "spec").resolve():
+            raise ValueError("a check broke on the baseline tree")
+        return real(repo_root, spec_dir, *args, **kwargs)
+
+    monkeypatch.setattr(step_gate_run, "run_checks", raises_on_the_baseline_tree)
     code, out, err = _spec_check(capsys, host, "--step", "05")
     assert code == 0 and "Traceback" not in err
     assert "base: unavailable" in out
-    assert "note: the checks could not run on the baseline tree: " in err
+    assert _lines_with(err, "baseline tree") == [
+        "note: the checks could not run on the baseline tree: ValueError: a check broke on the baseline tree"
+    ]
+
+
+def test_a_baseline_whose_nfrs_are_no_object_is_read(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """``07_nfrs.json`` is ``[]`` at the merge-base and restored on the branch: the checks read that tree (DEVSPEC-362),
+    so the base is the merge-base, with no note and no traceback, and the restored branch is clear."""
+    host = step_gate_host(tmp_path / "h")
+    _damaged_at_the_merge_base(host, NFR_FILE, "[]\n")
+    code, out, err = _spec_check(capsys, host, "--step", "05")
+    assert code == 0 and "Traceback" not in err
+    assert _lines_with(out, "step gate:")[0].endswith("(merge-base)") and "base: main " in out
+    assert _lines_with(err, "baseline tree") == []
+    assert "RESULT: CLEAR" in out
 
 
 def test_a_branch_that_adds_the_spec_folder_says_so(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

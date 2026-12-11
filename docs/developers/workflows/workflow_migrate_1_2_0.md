@@ -236,12 +236,12 @@ Points the pass runs into:
 
 A host whose manifest says `extension_decision.status: none-required` skips this section: step 13 asks nothing new of it.
 
-`align apply --auto` leaves the entries of the manifest and the data files of the extensions as they were. In 1.2.0 an extension is an entry with a `justified_by` link and two files in `spec/extensions/` (the guide: [extension_schemas.md](../extension_schemas.md)), so the step gate reports each entry until the four moves below are done. Run on a migrated 1.1.1 mini host that declared `ext-01-barcode-labels` and kept its data at `spec/ext_01_barcode_labels.json`, `specdev spec-check spec --step 13 --repo-root $TK --spec-root ./spec --git-root .` printed (`<host>` is the absolute path of the host; a finding of the schema check of a step file names its file so):
+`align apply --auto` leaves the entries of the manifest and the data files of the extensions as they were. In 1.2.0 an extension is an entry with a `justified_by` link and two files in `spec/extensions/` (the guide: [extension_schemas.md](../extension_schemas.md)), so the step gate reports each entry until the four moves below are done. Run on a migrated 1.1.1 mini host that declared `ext-01-barcode-labels` and kept its data at `spec/ext_01_barcode_labels.json`, `specdev spec-check spec --step 13 --repo-root $TK --spec-root ./spec --git-root .` printed:
 
 ```
 step gate: step 13   base: main <commit> (head)
 BLOCKING (4)       own 4, new upstream 0
-  E520  [13 own]            13_extension_manifest.json  <host>/spec/13_extension_manifest.json:extensions/0: 'justified_by' is a required property See: prompts/prompt_13*.md for guidance on requirements
+  E520  [13 own]            13_extension_manifest.json  13_extension_manifest.json:extensions/0: 'justified_by' is a required property See: prompts/prompt_13*.md for guidance on requirements
   E520  [13 own]            ext-01-barcode-labels  13_extension_manifest.json: Extension 'ext-01-barcode-labels' has no schema: expected extensions/ext_01_barcode_labels.schema.json (a JSON Schema whose "$id" is "vc:ext-01-barcode-labels")
   E520  [13 own]            ext-01-barcode-labels  13_extension_manifest.json: Extension 'ext-01-barcode-labels' has no file: expected extensions/ext_01_barcode_labels.json (its "$schema" is "vc:ext-01-barcode-labels"); the file ext_01_barcode_labels.json at the top of the spec folder, where 1.1.1 kept it, is that file: move it to extensions/ext_01_barcode_labels.json, next to its schema extensions/ext_01_barcode_labels.schema.json
   E752  [13 own]            ext-01-barcode-labels  extension ext-01-barcode-labels mentions the id fr-checkout-tool in its text at justification: a prose mention is not a link and the resolver never sees it; turn a mention that states a relation into the link, or reword it

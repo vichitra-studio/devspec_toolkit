@@ -249,14 +249,15 @@ def _check_critical_arrays(rel: str, data: dict[str, Any]) -> list[SpecError]:
     return errs
 
 
-def _is_step_artifact(path: str, data: dict[str, Any] | None = None, spec_root: str | None = None) -> bool:
-    """Whether *path* is a step artifact by its name or its ``$schema``; never a file of the extensions folder of *spec_root*."""
+def _is_step_artifact(path: str, data: Any, spec_root: str | None = None) -> bool:
+    """Whether *path*, read as *data*, is a step artifact to lint, by its name or its ``$schema``; never a file of the
+    extensions folder of *spec_root*, nor a file whose top level is no object (the file validator reports it, once:
+    DEVSPEC-362)."""
+    if not isinstance(data, dict):
+        return False
     if spec_root is not None and is_extension_file(path, spec_root):
         return False
     if STEP_ARTIFACT_RE.match(os.path.basename(path)):
         return True
-    if isinstance(data, dict):
-        schema_uri = data.get("$schema")
-        if isinstance(schema_uri, str) and STEP_SCHEMA_URI_RE.match(schema_uri):
-            return True
-    return False
+    schema_uri = data.get("$schema")
+    return isinstance(schema_uri, str) and bool(STEP_SCHEMA_URI_RE.match(schema_uri))

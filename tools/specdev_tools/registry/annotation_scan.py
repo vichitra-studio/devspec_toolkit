@@ -295,14 +295,13 @@ class HostWalk:
         self._seen.add(seen)
         sn = ScanNode(kind=xn["kind"], value=xn, path=rel)
         (scope.nested if scope is not None else self.top).append(sn)
-        key = "additionalProperties" if xn.get("map_keyed") else "items"
-        item, iuri = self.sch.get(node, uri, key)
-        if isinstance(item, dict):
-            self._recording.append(id(xn))
-            try:
+        items = self.sch.item_schemas(node, uri, bool(xn.get("map_keyed")))  # every one applies to each item (DEVSPEC-360)
+        self._recording.append(id(xn))
+        try:
+            for item, iuri in items:
                 self._visit(item, iuri, "", sn, None)
-            finally:
-                self._recording.pop()
+        finally:
+            self._recording.pop()
 
     @staticmethod
     def _add_link(scope: ScanNode, fname: str, lk: Any) -> None:

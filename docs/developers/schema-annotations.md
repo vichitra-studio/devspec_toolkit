@@ -77,6 +77,7 @@ within these bounds:
 | Nesting | A kind may be nested in another kind, not in itself |
 | `x-link` keys | `kinds`, `required`, `built`, `same_step_kinds`, `additional_kinds`, on a field named with a link verb |
 | Link targets | Kinds of earlier steps, and kinds of step 13 that the link lists in `same_step_kinds`. `seed` in the `kinds` of a `derives_from`, for a seed the manifest routes to step 13 |
+| A dependency no verb states | A plain field with no `x-link`: a node of the extension of another kind that the item depends on, an item's use of a secret of step 02a, an item of another extension. The closed set of verbs is enough; a plain field is data, so nothing resolves the id it holds |
 | Proof of an obligation | The obligation kind declares `verified_by` to `fixture` and `job`; a task criterion that refines an item lists a verifier the item names (E745) |
 | `$ref` | The core schemas (`vc:core:*`) and another extension schema of the folder. The `x-node` of a toolkit step schema may not be reached by `$ref`; the core `ambiguityList` may |
 | Item fields | `lifecycle` on every item; `scope`, `scope_reason` and the `scopeReasonRule` on an obligation item (ANNOT-08); `aliases` (an array of `vc:core:atoms#kebabId`) on an item that `specdev node rename` is to rename |

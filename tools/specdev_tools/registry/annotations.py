@@ -142,7 +142,7 @@ class AnnotationWalker:
         self.refs = refs
         self.nodes: dict[Site, NodeDecl] = {}
         self.links: dict[tuple[Site, str | None], LinkDecl] = {}
-        self._visited: set[tuple[str, str, str | None, str | None]] = set()
+        self._visited: set[tuple[str, str, str | None, str | None, _Array | None]] = set()
 
     def walk_all(self) -> None:
         for uri, doc in self.refs.store.items():
@@ -294,17 +294,39 @@ class SchemaReader:
         The schemas whose keywords all apply to an instance of *node*, at any depth (JSON Schema sets none), in the
         order of a depth-first reading.
         """
+        return self.in_place(node, uri, ("allOf",))
+
+    def in_place(self, node: Any, uri: str, keywords: tuple[str, ...] = IN_PLACE) -> list[tuple[dict[str, Any], str]]:
+        """*node* and every schema it applies in place through *keywords* (by default ``IN_PLACE``, the one list) and
+        ``$ref``, each once and with the base URI in force there, in the order of a depth-first reading.
+
+        A schema that holds a ``$ref`` is one of them too: 2020-12 applies its other keywords beside the reference (§8.2.3.1).
+        """
         found: list[tuple[dict[str, Any], str]] = []
         seen: set[int] = set()
         pending: list[tuple[Any, str]] = [(node, uri)]
         while pending:
-            current, base = self.follow(*pending.pop())
+            current, base = pending.pop()
             if not isinstance(current, dict) or id(current) in seen:
                 continue
             seen.add(id(current))
             found.append((current, base))
-            pending.extend((branch, base) for branch in reversed(current.get("allOf") or []))
+            reached = [(sub, base) for keyword, _below, sub in in_place(current) if keyword in keywords]
+            hit = self.refs.resolve(current["$ref"], base, current) if isinstance(current.get("$ref"), str) else None
+            if hit is not None:
+                reached.insert(0, (hit[0], hit[1]))
+            pending.extend(reversed(reached))
         return found
+
+    def item_schemas(self, node: Any, uri: str, map_keyed: bool = False) -> list[tuple[dict[str, Any], str]]:
+        """The schemas of an item of the collection *node* (the schema beside an ``x-node``), each with its base URI.
+
+        The ``items`` (``additionalProperties`` when *map_keyed*) of *node* and of each schema it applies in place
+        (``in_place``: ``$ref`` and ``IN_PLACE``).  Every one of them applies to each item (2020-12 §10.2.1.1,
+        §10.3.1.2), so the item is all of them: the lint and the walk of the kinds read the same list.
+        """
+        key = "additionalProperties" if map_keyed else "items"
+        return [(schema[key], base) for schema, base in self.in_place(node, uri) if isinstance(schema.get(key), dict)]
 
     def properties(self, node: Any, uri: str) -> dict[str, Any]:
         """Union of ``properties`` through ``$ref`` and ``allOf``."""
@@ -387,33 +409,29 @@ def _lint_kinds(nodes: list[NodeDecl]) -> list[str]:
     return issues
 
 
-def _node_item(sch: SchemaReader, n: NodeDecl) -> tuple[Any, str] | str:
-    """ANNOT-03 shape check: the item schema and its URI, or the issue text when it is missing."""
+def _node_items(sch: SchemaReader, n: NodeDecl) -> list[tuple[Any, str]] | str:
+    """ANNOT-03 shape check: the item schemas and their URIs (``SchemaReader.item_schemas``), or the issue text when there is none."""
     loc = _where(n.schema_file, n.path)
+    items = sch.item_schemas(n.container, n.uri, bool(n.value.get("map_keyed")))
+    if items:
+        return items
     if n.value.get("map_keyed"):
-        item, iuri = sch.get(n.container, n.uri, "additionalProperties")
-        if not isinstance(item, dict):
-            return (
-                f"ANNOT-03 {loc}: map_keyed node {n.kind!r} needs additionalProperties "
-                "as an object schema holding the item schema"
-            )
-        return item, iuri
-    item, iuri = sch.get(n.container, n.uri, "items")
-    if not isinstance(item, dict):
-        return f"ANNOT-03 {loc}: node {n.kind!r} has no items schema"
-    return item, iuri
+        return (
+            f"ANNOT-03 {loc}: map_keyed node {n.kind!r} needs additionalProperties "
+            "as an object schema holding the item schema"
+        )
+    return f"ANNOT-03 {loc}: node {n.kind!r} has no items schema"
 
 
 def _lint_node(sch: SchemaReader, n: NodeDecl) -> list[str]:
     """ANNOT-03 then ANNOT-08 for one valid node; stops after ANNOT-03 when the item is missing."""
-    found = _node_item(sch, n)
+    found = _node_items(sch, n)
     if isinstance(found, str):
         return [found]
-    item, iuri = found
     val = n.value
     loc = _where(n.schema_file, n.path)
     issues: list[str] = []
-    props = sch.properties(item, iuri)
+    props = {name: held for item, iuri in found for name, held in sch.properties(item, iuri).items()}
     if not val.get("map_keyed"):
         id_name = val["id"]
         if id_name not in props:
@@ -431,7 +449,7 @@ def _lint_node(sch: SchemaReader, n: NodeDecl) -> list[str]:
         for need in ("scope", "scope_reason"):
             if need not in props:
                 issues.append(f"ANNOT-08 {loc}: obligation item of {n.kind!r} must declare {need}")
-        if f"{GRAPH_URI}#scopeReasonRule" not in sch.all_of_refs(item, iuri):
+        if f"{GRAPH_URI}#scopeReasonRule" not in {ref for item, iuri in found for ref in sch.all_of_refs(item, iuri)}:
             issues.append(
                 f"ANNOT-08 {loc}: obligation item of {n.kind!r} must carry "
                 f"{GRAPH_URI}#scopeReasonRule in allOf"

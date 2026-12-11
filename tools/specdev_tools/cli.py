@@ -750,7 +750,8 @@ def main():
         spec_root = os.path.abspath(args.spec_root) if getattr(args, "spec_root", None) else None
         spec_dir = os.path.dirname(file_path)
         project_canon_dir = _discover_project_canon_dir(git_root=git_root, spec_root=spec_root, spec_dir=spec_dir)
-        errs = validate_file(repo_root, file_path, project_canon_dir=project_canon_dir, git_root=git_root, spec_root=spec_root)
+        # The messages name the file as it was typed (DEVSPEC-363); validate_file reads it by its absolute path.
+        errs = validate_file(repo_root, args.file, project_canon_dir=project_canon_dir, git_root=git_root, spec_root=spec_root)
         if getattr(args, "json_output", False):
             _json_exit(errs, "validate", {"file": file_path})
         else:

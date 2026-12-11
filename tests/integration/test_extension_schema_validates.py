@@ -917,7 +917,10 @@ def test_a_file_that_names_an_extension_schema_and_is_not_its_data_file_is_e520_
             assert named != [], _texts(added)
         for finding in named:
             text = finding["message"]
-            assert finding["code"] == "E520" and f"spec/{relative}" in text and DATA_PLACE in text, finding
+            assert finding["code"] == "E520" and DATA_PLACE in text, finding
+            # DEVSPEC-345: the message names the file as the finding's file does, relative to the spec folder
+            assert text.startswith(f"{relative}:") and finding["file"] == relative, finding
+            assert str(host) not in text and str(host.resolve()) not in text, text
             assert "tools/schema_registry.json" not in text and "--repo-root" not in text and "write that file" not in text.lower(), text
             assert not relative.startswith("extensions/") or finding.get("owner") == STEP_13, finding
         assert not any(word in text for text in _texts(added) for word in ("datastores", "not a list")), _texts(added)

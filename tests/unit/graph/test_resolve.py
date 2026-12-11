@@ -410,7 +410,7 @@ def test_graph_check_silent_for_file_validate_reports(tmp_path: Path) -> None:
     _errors, context = run_spec_check_json(str(ROOT), str(spec))
     assert context["checks"]["graph"]["findings"] == []
     schema_files = {f["message"].split(":")[0] for f in context["checks"]["schema-validation"]["findings"]}
-    assert {str(spec / "04_fr_list.json"), str(spec / "05_interface_contracts.json")} <= schema_files
+    assert {"04_fr_list.json", "05_interface_contracts.json"} <= schema_files  # named relative to the spec folder (DEVSPEC-345)
 
 
 def test_plan_item_realises_missing_id_e700_not_e530(tmp_path: Path) -> None:

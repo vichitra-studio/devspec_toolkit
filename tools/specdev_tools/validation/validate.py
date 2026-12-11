@@ -112,13 +112,19 @@ def validate_file(
     the whole folder (``schema_spec_root`` given) a data file that no entry of the manifest declares, or whose schema
     file is refused, is not judged either: the one finding of the folder check is the answer (``step_13.data_file_errors``).
     """
+    # The file as its findings name it: relative to the spec folder in a walk of the folder, as the ``file`` of a finding
+    # is (DEVSPEC-345: no absolute path of the host in the output); asked about the file alone, as the caller named it
+    # (DEVSPEC-363: ``specdev validate <file>`` passes the path as typed).  The file is read by its absolute path.
+    given, path = path, os.path.abspath(path)
     known_root = schema_spec_root or spec_root
     host_root = spec_root_for(path, known_root)
+    relative = relative_inside(host_root, path) if host_root else None
+    named = (relative if schema_spec_root is not None else None) or given
     project_canon_dir = project_canon_of_file(path, known_root, project_canon_dir)
     try:
         get_shared_registry(repo_root)  # bootstrap probe — fires schema_registry_bootstrap_failed before the helper
     except (OSError, json.JSONDecodeError, ValueError, TypeError) as e:
-        return [make_error("E520", f"{path}: schema_registry_bootstrap_failed detail={str(e)}")]
+        return [make_error("E520", f"{named}: schema_registry_bootstrap_failed detail={str(e)}")]
     if is_file_of_the_folder(path, known_root) and os.path.isfile(path):
         if path.endswith(SCHEMA_SUFFIX):
             return schema_file_errors(repo_root, host_root, os.path.basename(path))
@@ -138,29 +144,29 @@ def validate_file(
             return [
                 make_error(
                     "E520",
-                    f"{path}: invalid_document_root_type "
+                    f"{named}: invalid_document_root_type "
                     f"expected=object got={type(data).__name__}",
                 )
             ]
 
         mismatch = schema_uri_problem(path, data, known_root)
         if mismatch:
-            return [make_error("E520", f"{path}: {mismatch}")]
+            return [make_error("E520", f"{named}: {mismatch}")]
 
         schema_uri = data.get("$schema")
         if schema_uri is None:
-            return [make_error("E520", f"{path}: missing_schema_uri")]
+            return [make_error("E520", f"{named}: missing_schema_uri")]
         if not isinstance(schema_uri, str):
             return [
                 make_error(
                     "E520",
-                    f"{path}: invalid_schema_uri_type "
+                    f"{named}: invalid_schema_uri_type "
                     f"expected=str got={type(schema_uri).__name__}",
                 )
             ]
         schema_uri = schema_uri.strip()
         if not schema_uri:
-            return [make_error("E520", f"{path}: missing_schema_uri")]
+            return [make_error("E520", f"{named}: missing_schema_uri")]
 
         try:
             raw_errors = validate_data_against_schema(repo_root, data, host_root)
@@ -169,15 +175,15 @@ def validate_file(
             # probe above succeeded.  Emit the byte-identical message the probe would
             # have emitted so callers see a consistent schema_registry_bootstrap_failed
             # signal regardless of which bootstrap fires.
-            return [make_error("E520", f"{path}: schema_registry_bootstrap_failed detail={str(e.original)}")]
+            return [make_error("E520", f"{named}: schema_registry_bootstrap_failed detail={str(e.original)}")]
         except SchemaNotFoundError as e:
-            return [make_error("E520", f"{path}: schema_not_found uri={e.uri} detail={e.detail}")]
+            return [make_error("E520", f"{named}: schema_not_found uri={e.uri} detail={e.detail}")]
         except SchemaDecodeError as e:
-            return [make_error("E520", f"{path}: schema_json_decode_failed uri={e.uri} detail={e.detail}")]
+            return [make_error("E520", f"{named}: schema_json_decode_failed uri={e.uri} detail={e.detail}")]
         except SchemaReferencingError as e:
-            return [make_error("E520", f"{path}: schema_reference_resolution_failed {str(e.original)}")]
+            return [make_error("E520", f"{named}: schema_reference_resolution_failed {str(e.original)}")]
         except SchemaRuntimeError as e:
-            return [make_error("E521", f"{path}: schema_validation_runtime_error {type(e.original).__name__}: {str(e.original)}")]
+            return [make_error("E521", f"{named}: schema_validation_runtime_error {type(e.original).__name__}: {str(e.original)}")]
 
         # Sort by path tuple for deterministic ordering (mirrors the original
         # sorted(v.iter_errors(...), key=lambda e: e.path) call).
@@ -194,7 +200,7 @@ def validate_file(
         # Enhance error messages with context
         enhanced_errors: list[SpecError] = []
         for path_tuple, message in errors:
-            error_msg = f"{path}:{'/'.join(map(str, path_tuple))}: {message}"
+            error_msg = f"{named}:{'/'.join(map(str, path_tuple))}: {message}"
 
             # Add context about what to do next
             if step != "unknown":
@@ -213,11 +219,11 @@ def validate_file(
             # whichever file the check ran on (the manifest, the file itself) and whoever says it (the graph too).
             # Every other finding of the manifest names it relative to the spec folder, as a finding of a file of the folder does.
             place_kept = step == EXTENSION_STEP
-            named = (relative_inside(host_root, path) if host_root else None) or path if place_kept else path
+            deep_named = (relative or path) if place_kept else named
             for de in deep_errors:
                 enhanced_errors.append(
                     SpecError(
-                        code=de.code, message=de.message if place_kept and de.file is not None else f"{named}: {de.message}", path=de.path,
+                        code=de.code, message=de.message if place_kept and de.file is not None else f"{deep_named}: {de.message}", path=de.path,
                         jq_path=de.jq_path if place_kept else None, node_id=de.node_id if place_kept else None,
                         file=de.file,
                     )
@@ -247,9 +253,9 @@ def validate_file(
 
         return enhanced_errors
     except FileNotFoundError as e:
-        return [make_error("E520", f"{path}: input_file_not_found detail={str(e)}")]
+        return [make_error("E520", f"{named}: input_file_not_found detail={str(e)}")]
     except (OSError, json.JSONDecodeError, ValueError, KeyError, AttributeError, TypeError) as e:
-        return [make_error("E520", f"{path}: validation_input_error {type(e).__name__}: {str(e)}")]
+        return [make_error("E520", f"{named}: validation_input_error {type(e).__name__}: {str(e)}")]
 
 def validate_dir(repo_root: str, spec_dir: str, project_canon_dir: str | None = None, git_root: str | None = None, spec_root: str | None = None) -> list[SpecError]:
     # Reset config to pick up any env var changes since last call

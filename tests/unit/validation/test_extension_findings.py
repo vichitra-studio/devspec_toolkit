@@ -777,7 +777,8 @@ def test_a_file_whose_schema_is_not_of_the_extension_form_keeps_the_answer_of_th
         str(ROOT), str(path), include_quality_lint=False, include_canonical_integrity=False, schema_spec_root=str(spec),
     )
     assert [error.code for error in errors] == ["E520"], errors
-    assert errors[0].message.startswith(f"{path}: schema_not_found uri={uri} detail="), errors[0].message
+    # In a walk of the folder the file is named relative to the spec folder (DEVSPEC-345).
+    assert errors[0].message.startswith(f"notes.json: schema_not_found uri={uri} detail="), errors[0].message
     assert DATA_PLACE not in errors[0].message
 
 

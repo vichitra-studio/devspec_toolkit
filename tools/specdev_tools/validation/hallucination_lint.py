@@ -12,6 +12,7 @@ from ..canonical.lint import lint_canon_dirs
 from ..canonical.registry import CanonicalRegistry
 from ..core.errors import SpecError, make_error
 from ..core.json_utils import find_schema_dir, schema_documents, schema_ref_resolver
+from ..core.loaders import read_json_object
 from .linter_utils import (
     build_lint_graph,
     collect_ids_and_refs,
@@ -281,6 +282,12 @@ def _merge_prefixes_from_file(cfg_path: str, prefixes: set[str]) -> None:
             file=sys.stderr,
         )
         return
+    if not isinstance(data, dict):
+        print(
+            f"warning: hallucination-lint ignored {cfg_path}: it must be a JSON object; using defaults only.",
+            file=sys.stderr,
+        )
+        return
     values = data.get("allowed_prefixes", [])
     if not isinstance(values, list):
         print(
@@ -417,15 +424,13 @@ def _check_existing_structures_paths(rel: str, data: Any, path_root: str) -> lis
 
 
 def _load_nfr_ids(spec_dir: str) -> set[str] | None:
-    path = os.path.join(spec_dir, "07_nfrs.json")
-    if not os.path.isfile(path):
+    """The ``nfr_id``s of ``07_nfrs.json``; ``None`` (the check is skipped, W570) when the file is absent or cannot be
+    read as an object with a list ``nfrs``: the file validator reports such a file (DEVSPEC-362)."""
+    data = read_json_object(os.path.join(spec_dir, "07_nfrs.json"))
+    nfrs = data.get("nfrs", []) if data is not None else None
+    if not isinstance(nfrs, list):
         return None
-    try:
-        with open(path, encoding="utf-8") as f:
-            data = json.load(f)
-        return {str(n.get("nfr_id")) for n in data.get("nfrs", []) if isinstance(n, dict) and n.get("nfr_id")}
-    except (OSError, json.JSONDecodeError):
-        return None
+    return {str(n.get("nfr_id")) for n in nfrs if isinstance(n, dict) and n.get("nfr_id")}
 
 
 def _check_nfr_refs(rel: str, data: Any, nfr_ids: set[str]) -> list[SpecError]:

@@ -79,7 +79,7 @@
           },
           "signing_secret": {
             "$ref": "vc:core:atoms#kebabId",
-            "description": "The id of the secret (step 02a) that holds the key. A plain field, not a link: relies_on names a third party only, and no verb of the design states that an item uses a secret (a question filed for the design); as data it gets no lock entry and no check of the id."
+            "description": "The id of the secret (step 02a) that holds the key. A plain field, not a link: relies_on names a third party only, no verb's meaning states that an item uses a secret, and the closed set of verbs is enough (design 4.3); as data it gets no lock entry and no check of the id."
           }
         }
       }

@@ -6,7 +6,7 @@ from typing import Any
 
 from ..canonical.registry import label_matches_entry, load_tier_entries
 from ..core.errors import SpecError, make_error
-from ..core.loaders import iter_spec_artifacts
+from ..core.loaders import iter_spec_artifacts, read_json_object
 from ..graph.contract import normalise_text as _normalise
 
 _PROJECT_PREFIX = "cn:project:"
@@ -159,11 +159,8 @@ def _check_artifact_proposals(
         file_name = os.path.basename(path)
         if file_name == _GLOSSARY_FILE:
             continue
-        try:
-            artifact = _load_json(path)
-        except (OSError, json.JSONDecodeError):
-            continue  # a malformed artifact is reported by the schema validators
-        proposals = artifact.get("canonical_proposals") if isinstance(artifact, dict) else None
+        artifact = read_json_object(path)  # a malformed artifact, or one that is no object, is reported by the schema validators
+        proposals = artifact.get("canonical_proposals") if artifact is not None else None
         if not isinstance(proposals, list):
             continue
         for proposal in proposals:
@@ -225,6 +222,8 @@ def lint_glossary_drift(
         glossary = _load_json(glossary_path)
     except (OSError, json.JSONDecodeError) as exc:
         return [make_error("E521", f"VALIDATOR_RUNTIME glossary_drift_lint: {exc}")]
+    if not isinstance(glossary, dict):
+        return []  # a top level that is no object is the file validator's one finding (DEVSPEC-364)
 
     terms = glossary.get("terms", [])
     proposals = glossary.get("canonical_proposals", [])

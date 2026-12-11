@@ -295,6 +295,7 @@ def find_host_schemas(spec_root: str | None, toolkit_uris: Collection[str] = ())
             continue
         reason = (
             _checked_once("loop", refs, folder_documents, (), lambda: _folder_loop(refs, folder_documents))
+            or _checked_once("chain", refs, folder_documents, (), lambda: _folder_chain(refs, folder_documents))
             or _refused_target(refs, folder_documents, named, refused)
             or _checked_once("refs", refs, folder_documents, toolkit_uris, lambda: _unresolved_ref(refs, folder_documents, toolkit_uris))
         )
@@ -321,7 +322,7 @@ def _own_reason(name: str, named: Mapping[str, str], documents: Mapping[str, tup
     return (
         _no_id(document, expected) or reason or _wrong_id(document, expected, toolkit_uris)
         or (_taken_id(name, named, documents, toolkit_uris) if refs else None)
-        or (refs.self_reference if refs else None)
+        or (refs.self_reference or refs.chain if refs else None)
     )
 
 
@@ -384,13 +385,23 @@ def _signature(folder: str, schema_files: tuple[str, ...]) -> tuple:
 MAX_DEPTH = 100
 """The levels of objects and arrays an extension schema file may go down (its top object is level 1).  The bound is on
 the nesting of the file: the readers that recurse once or more per level of it (the meta-schema check, the validator,
-the walks of the kinds and of the references) recurse no deeper than it allows.  A long chain of ``$ref`` hops between
-schemas of a shallow file is not bounded by it (each hop is a frame of the walk of the kinds, DEVSPEC-355).  Measured
-under the default stack of 1000 frames, with ``spec-check``, ``validate-all`` and ``stale`` run inside a test: the
-costliest nesting, one schema keyword per level (``not``, about eight frames a level in the meta-schema check), ends in
-RecursionError from 117 levels; ``properties`` from about 185; a keyword no reader walks still reads at 300.  At 100 the read
-holds for a caller up to about 190 frames deep; a deeper caller gets the same refusal from the meta-schema check (its
-RecursionError is caught), never a raised error.  100 holds 40 levels of ``allOf`` at an item (two levels of the file each)."""
+the walks of the kinds and of the references) recurse no deeper than it allows.  A chain of ``$ref`` hops is bounded
+apart, by ``MAX_HOPS``.  Measured under the default stack of 1000 frames, with ``spec-check``, ``validate-all`` and
+``stale`` run inside a test: the costliest nesting, one schema keyword per level (``not``, about eight frames a level in
+the meta-schema check), ends in RecursionError from 117 levels; ``properties`` from about 185; a keyword no reader walks
+still reads at 300.  At 100 the read holds for a caller up to about 190 frames deep; a deeper caller gets a refusal of
+its own from the meta-schema check (``_NO_STACK_LEFT``), never a raised error.  100 holds 40 levels of ``allOf`` at an
+item (two levels of the file each)."""
+MAX_HOPS = 100
+"""The ``$ref`` keywords a walk of an extension schema may follow in a row (``_ref_chain``): each hop is a few frames of the
+walk of the kinds, on top of the nesting.  Measured as ``MAX_DEPTH`` was, with a file at ``MAX_DEPTH`` whose chain ends
+in a nest the walk of the kinds follows (three frames a level, its worst case): ``spec-check``, ``validate-all``,
+``stale``, ``node show`` and ``trace --recipe`` end in RecursionError from about 175 hops inside a test and 190 as a
+command; 100 keeps that margin and holds a right chain of 40."""
+_NO_STACK_LEFT = (
+    "could not be checked here: checking it needs more of the stack than this call has left "
+    f"(its nesting is within the {MAX_DEPTH} levels the toolkit follows)"
+)
 _TOO_DEEP = f"is nested too deep to be read: its objects and arrays go down more than the {MAX_DEPTH} levels the toolkit follows"
 
 
@@ -436,7 +447,7 @@ def _read_schema(path: str) -> tuple[Any, str | None]:
         where = "/".join(str(part) for part in error.absolute_path)
         return document, f"is not a valid JSON Schema: {error.message}" + (f" (at /{where})" if where else "")
     except RecursionError:  # a file within MAX_DEPTH, read by a caller with too few frames left for the check
-        return None, _TOO_DEEP
+        return None, _NO_STACK_LEFT
     return document, None
 
 
@@ -634,13 +645,14 @@ class _Refs:
     ``sites`` is every ``$ref`` and ``$dynamicRef`` at a schema place, in document order: (the JSON pointer of the
     keyword, the base URI it is read against, the reference as written).  ``ids`` is every ``$id`` below the top:
     (the JSON pointer of the keyword, the URI it gives its schema).  ``self_reference`` is the reason of a definition
-    that refers to itself in place, or ``None``.
+    that refers to itself in place, ``chain`` the reason of ``$ref`` keywords in a row past ``MAX_HOPS``; each ``None`` when none.
     """
 
     uri: str
     sites: tuple[tuple[str, str, str], ...]
     ids: tuple[tuple[str, str], ...]
     self_reference: str | None
+    chain: str | None
 
 
 def _with_refs(name: str, document: Any, reason: str | None) -> tuple[Any, str | None, _Refs | None]:
@@ -654,7 +666,60 @@ def _with_refs(name: str, document: Any, reason: str | None) -> tuple[Any, str |
         (f"{pointer}/{keyword}", base, node[keyword]) for pointer, base, node in places for keyword in _REF_KEYWORDS if isinstance(node.get(keyword), str)
     )
     ids = tuple((f"{pointer}/$id", base) for pointer, base, node in places if pointer and isinstance(node.get("$id"), str))
-    return document, reason, _Refs(uri, sites, ids, _self_reference(uri, {uri: document}))
+    return document, reason, _Refs(uri, sites, ids, _self_reference(uri, {uri: document}), _ref_chain(uri, {uri: document}))
+
+
+def _ref_chain(uri: str, documents: Mapping[str, Any]) -> str | None:
+    """The reason when a walk of the schema *uri* follows more than ``MAX_HOPS`` ``$ref`` keywords in a row; ``None`` otherwise.
+
+    *documents* maps a URI to its document: *uri* alone for the file by itself, every extension schema of the folder
+    for a chain that runs on into another file (``_folder_chain``); a schema of the toolkit ends a chain.  A hop is a
+    ``$ref`` (or ``$dynamicRef``) anywhere in a schema to a schema of *documents* (``RefReader``); the chain goes on from
+    the ``$ref`` keywords in the schema it reaches.  The longest chain from the top of *uri* is read without recursion;
+    a hop back to a schema already on the chain (a tree, or a loop ``_self_reference`` judges) ends it, as it ends each
+    walk.  The words name the ``$ref`` the longest chain starts from and the other files it runs through.
+    """
+    reader = RefReader(documents)
+    Best = tuple[int, str, tuple[str, ...]]  # (the hops of the longest chain from a schema, the "$ref" it starts at, the documents it runs through)
+
+    def hops(node: dict[str, Any], pointer: str, base: str) -> Iterator[tuple[str, dict[str, Any], SchemaPlace]]:
+        """Each hop from the schema *node*: (the pointer of the keyword, the schema it reaches, where that lies)."""
+        for at, at_base, sub in _subschemas(node, pointer, base, own_id=False):
+            for keyword in _REF_KEYWORDS:
+                ref = sub.get(keyword)
+                hit = reader.target(ref, at_base, sub) if isinstance(ref, str) else None
+                if hit is not None and isinstance(hit[0], dict):
+                    yield f"{at}/{keyword}", hit[0], hit[1]
+
+    def longer(best: Best, hop: str, onward: Best, document: str) -> Best:
+        return max(best, (onward[0] + 1, hop, (document, *onward[2])), key=lambda found: found[0])
+
+    top = documents[uri]
+    longest: dict[int, Best] = {}  # a schema done
+    found: dict[int, Best] = {id(top): (0, "", ())}  # a schema on the chain
+    path: list[tuple[dict[str, Any], Iterator[tuple[str, dict[str, Any], SchemaPlace]], str, str]] = [(top, hops(top, "", uri), "", uri)]
+    while path:  # (schema, the hops left from it, the "$ref" that led to it, its document)
+        node, steps, site, document = path[-1]
+        step = next(steps, None)
+        if step is None:
+            path.pop()
+            longest[id(node)] = done = found.pop(id(node))
+            if path:
+                parent = path[-1]
+                found[id(parent[0])] = longer(found[id(parent[0])], site, done, document)
+            continue
+        at, target, place = step
+        if id(target) in longest:
+            found[id(node)] = longer(found[id(node)], at, longest[id(target)], place.document)
+        elif id(target) not in found:  # not on the chain already
+            found[id(target)] = (0, "", ())
+            path.append((target, hops(target, place.pointer, place.base), at, place.document))
+    count, start, through = longest[id(top)]
+    if count <= MAX_HOPS:
+        return None
+    others = list(dict.fromkeys(schema_place_of(other) or other for other in through if other != uri))
+    by_way = f", by way of {' and '.join(others)}" if others else ""
+    return f'has "$ref"s that go through more than {MAX_HOPS} schemas in a row (from the "$ref" at {start}{by_way}), more than the toolkit follows'
 
 
 def _taken_id(name: str, named: Mapping[str, str], documents: Mapping[str, tuple[Any, str | None, _Refs | None]], toolkit_uris: Collection[str]) -> str | None:
@@ -758,13 +823,22 @@ def _self_reference(uri: str, documents: Mapping[str, Any]) -> str | None:
     return None
 
 
-def _folder_loop(refs: _Refs, folder: Mapping[str, Any]) -> str | None:
-    """``_self_reference`` of the schema *refs* tells of over every extension schema of the folder (*folder*: URI to
-    document); ``None`` at once when no reference of it names another schema of the folder."""
+def _reaches_the_folder(refs: _Refs, folder: Mapping[str, Any]) -> bool:
+    """Whether a reference of the schema *refs* names another extension schema of the folder (*folder*: URI to document)."""
     named = {RefReader.uri_named(ref, base)[0] for _pointer, base, ref in refs.sites}
-    if refs.uri not in folder or not any(uri in folder and uri != refs.uri for uri in named):
-        return None
-    return _self_reference(refs.uri, folder)
+    return refs.uri in folder and any(uri in folder and uri != refs.uri for uri in named)
+
+
+def _folder_loop(refs: _Refs, folder: Mapping[str, Any]) -> str | None:
+    """``_self_reference`` of the schema *refs* tells of over every extension schema of the folder; ``None`` at once
+    when no reference of it names another schema of the folder."""
+    return _self_reference(refs.uri, folder) if _reaches_the_folder(refs, folder) else None
+
+
+def _folder_chain(refs: _Refs, folder: Mapping[str, Any]) -> str | None:
+    """``_ref_chain`` of the schema *refs* over every extension schema of the folder: a chain that runs on into another
+    file is refused on the file it starts in; ``None`` at once when no reference of it names another schema of the folder."""
+    return _ref_chain(refs.uri, folder) if _reaches_the_folder(refs, folder) else None
 
 
 def _refused_target(refs: _Refs, folder: Mapping[str, Any], named: Mapping[str, str], refused: Mapping[str, str]) -> str | None:

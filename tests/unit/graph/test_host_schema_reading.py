@@ -7,7 +7,10 @@ datastore item) another way the validator reads:
 - RR1 #1: an ``x-node`` beside a ``$ref`` to its array (2020-12 §10.2: ``$ref`` applies in place, so the ``items`` of
   the referenced schema are the items of this array);
 - RR1 #3: a ``$ref`` into a location that is no subschema keyword (``#/x-defs/...``): the validator resolves any JSON
-  pointer (§8.2.3.1), so the readers do too, and a loop through such a place is refused as any loop is.
+  pointer (§8.2.3.1), so the readers do too, and a loop through such a place is refused as any loop is;
+- DEVSPEC-360: an ``x-node`` beside ``allOf: [{"$ref": <its array>}]`` (§10.2.1.1: ``allOf`` applies in place, as does
+  ``anyOf`` or ``oneOf`` of one branch, which an instance meets only by meeting that branch), so the ``items`` it reaches
+  are the items of this array, for the lint (ANNOT-03) as for the walk of the kinds and the graph.
 """
 from __future__ import annotations
 
@@ -16,7 +19,11 @@ from typing import Any, Callable
 
 import pytest
 
-from ._extension import DATA_PLACE, PARKED_TABLE, SCHEMA_PLACE, STEP_13, TABLE, datastores, edit, extension_host, graph_of, refusal, table, tables
+from specdev_tools.graph.host_kinds import host_kinds, load_kind_registry
+from specdev_tools.validation.spec_check import run_spec_check_json
+
+from ..trace._lock_support import ROOT
+from ._extension import DATA_PLACE, PARKED_TABLE, SCHEMA_PLACE, STEP_13, TABLE, datastores, edit, extension_host, graph_of, refusal, spec_of, table, tables
 
 Change = Callable[[dict[str, Any]], None]
 
@@ -38,6 +45,17 @@ def _x_node_beside_a_ref(schema: dict[str, Any]) -> None:
     _holder(schema)["tables"] = {"x-node": x_node, "$ref": "#/$defs/tableArray"}
 
 
+def _x_node_beside_one_branch_to_its_array(keyword: str) -> Change:
+    """DEVSPEC-360: the array as the one branch of *keyword* beside the ``x-node``: ``{"x-node": ..., keyword: [{"$ref": ...}]}``."""
+    def change(schema: dict[str, Any]) -> None:
+        array = dict(tables(schema))
+        x_node = array.pop("x-node")
+        schema.setdefault("$defs", {})["tableArray"] = array
+        _holder(schema)["tables"] = {"x-node": x_node, keyword: [{"$ref": "#/$defs/tableArray"}]}
+
+    return change
+
+
 def _in_an_unknown_keyword(schema: dict[str, Any]) -> None:
     schema["x-defs"] = {"tables": tables(schema)}
     _holder(schema)["tables"] = {"$ref": "#/x-defs/tables"}
@@ -54,6 +72,9 @@ READINGS: dict[str, Change] = {
     "an x-node beside a $ref to its array (RR1 #1)": _x_node_beside_a_ref,
     "a $ref into a keyword JSON Schema does not know (RR1 #3)": _in_an_unknown_keyword,
     "both at once": _x_node_beside_a_ref_into_an_unknown_keyword,
+    "an x-node beside allOf of a $ref to its array (DEVSPEC-360)": _x_node_beside_one_branch_to_its_array("allOf"),
+    "an x-node beside anyOf of one branch, a $ref to its array (DEVSPEC-360)": _x_node_beside_one_branch_to_its_array("anyOf"),
+    "an x-node beside oneOf of one branch, a $ref to its array (DEVSPEC-360)": _x_node_beside_one_branch_to_its_array("oneOf"),
 }
 
 
@@ -92,3 +113,40 @@ def test_a_link_under_any_keyword_that_applies_in_place_is_read_by_the_graph(hos
     edit(host, SCHEMA_PLACE, change)
     edit(host, DATA_PLACE, lambda document: table(document).__setitem__("relies_on", ["tp-does-not-exist"]))
     assert ("relies_on", "tp-does-not-exist") in [(link.field, link.target) for link in graph_of(host).by_id[TABLE].links]
+
+
+def _spec_check(host: Path) -> list[tuple[str, str | None, str | None, str | None]]:
+    errors, _context = run_spec_check_json(str(ROOT), str(spec_of(host)))
+    return sorted((error.code, error.file, error.node_id, error.target) for error in errors)
+
+
+@pytest.mark.parametrize("keyword", ["allOf", "anyOf", "oneOf"])
+def test_spec_check_reads_the_array_beside_one_branch_as_it_reads_it_beside_a_bare_ref(tmp_path: Path, keyword: str) -> None:
+    """DEVSPEC-360: before, the branch form was refused with ANNOT-03 ("node 'table' has no items schema") while the bare
+    ``$ref`` form was accepted; the two are one schema to a 2020-12 validator, so spec-check finds the same in both."""
+    bare = extension_host(tmp_path / "bare")
+    edit(bare, SCHEMA_PLACE, _x_node_beside_a_ref)
+    branch = extension_host(tmp_path / "branch")
+    edit(branch, SCHEMA_PLACE, _x_node_beside_one_branch_to_its_array(keyword))
+    found = _spec_check(branch)
+    assert not [entry for entry in found if entry[1] == SCHEMA_PLACE], found
+    assert found == _spec_check(bare)
+
+
+def test_an_all_of_whose_branches_disagree_on_items_applies_both_to_each_item(host: Path) -> None:
+    """DEVSPEC-360, two ``items`` schemas: §10.2.1.1 applies every branch of ``allOf`` and §10.3.1.2 applies ``items`` to
+    each element, so both apply to each table.  The item is all of them: a property the second declares is a property of
+    the node (a link it declares is a link of the kind), and where they disagree on a value the validator refuses the
+    data item that breaks either, as one finding on the data file."""
+    link = {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["third-party"], "required": False}}
+
+    def change(schema: dict[str, Any]) -> None:
+        _x_node_beside_one_branch_to_its_array("allOf")(schema)
+        _holder(schema)["tables"]["allOf"].append({"items": {"properties": {"name": {"type": "string", "maxLength": 3}, "relies_on": link}}})
+
+    edit(host, SCHEMA_PLACE, change)
+    registry = load_kind_registry(str(ROOT), str(spec_of(host)))
+    (table_kind,) = [decl for decl in host_kinds(registry) if decl.kind == "table"]
+    assert "relies_on" in [declared.field for declared in table_kind.links]
+    refused = [(error.code, error.file) for error in run_spec_check_json(str(ROOT), str(spec_of(host)))[0] if "is too long" in error.message]
+    assert refused and {file for _code, file in refused} == {DATA_PLACE}, refused

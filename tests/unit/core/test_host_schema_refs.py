@@ -551,10 +551,85 @@ def _with_frames_left(left: int, call: Callable[[], Any]) -> Any:
 
 def test_a_schema_within_the_bound_read_by_a_caller_deep_in_the_stack_is_refused_not_raised(tmp_path: Path) -> None:
     """A file within ``MAX_DEPTH`` whose meta-schema check needs more frames than the caller has left (a chain of
-    ``not``, about eight frames a level) is the E520 of a file too deep to be read, as it was before the bound."""
+    ``not``, about eight frames a level) is refused, never raised; the words name that cause, not a nesting past the
+    bound the file is within (DEVSPEC-361)."""
     deep: Any = {"type": "object"}
     for _ in range(90):
         deep = {"not": deep}
     spec = _spec(tmp_path / "spec", lambda schema: schema.setdefault("$defs", {}).update(deep=deep))
     found = _with_frames_left(300, lambda: _found(spec))
-    assert found.refused == {SCHEMA_NAME: "is nested too deep to be read: its objects and arrays go down more than the 100 levels the toolkit follows"}, found.refused
+    assert found.refused == {SCHEMA_NAME: (
+        "could not be checked here: checking it needs more of the stack than this call has left "
+        "(its nesting is within the 100 levels the toolkit follows)"
+    )}, found.refused
+
+
+# --- DEVSPEC-355: a stated limit of "$ref" hops in a row, read once with the references of the file ------------------
+
+MAX_HOPS = 100
+"""The "$ref"s a walk of a schema may follow in a row (the lead's ruling on DEVSPEC-355), as the texts state it."""
+
+
+def _ref_chain(hops: int) -> Change:
+    """The reviewer's refchain: ``d_i = {"allOf": [{"$ref": "#/$defs/d<i+1>"}]}`` and the table item's ``allOf``
+    refers to ``d0``: *hops* ``$ref``s in a row from the item."""
+    def change(schema: dict[str, Any]) -> None:
+        defs = schema.setdefault("$defs", {})
+        for index in range(hops - 1):
+            defs[f"d{index}"] = {"allOf": [{"$ref": f"#/$defs/d{index + 1}"}]}
+        defs[f"d{hops - 1}"] = {"type": "object"}
+        _item(schema).setdefault("allOf", []).append({"$ref": "#/$defs/d0"})
+    return change
+
+
+@pytest.mark.parametrize("hops", [40, MAX_HOPS])
+def test_a_chain_of_refs_within_the_hop_limit_is_accepted(tmp_path: Path, hops: int) -> None:
+    found = _found(_spec(tmp_path / "spec", _ref_chain(hops)))
+    assert list(found.accepted) == [URI] and found.refused == {}, found.refused
+
+
+def test_a_chain_of_refs_one_hop_past_the_limit_is_refused_naming_where_it_starts(tmp_path: Path) -> None:
+    spec = _spec(tmp_path / "spec", _ref_chain(MAX_HOPS + 1))
+    schema = json.loads((spec / "extensions" / SCHEMA_NAME).read_text(encoding="utf-8"))
+    start = f"{TABLES_POINTER}/items/allOf/{len(_item(schema)['allOf']) - 1}/$ref"
+    assert _found(spec).refused == {SCHEMA_NAME: (
+        f'has "$ref"s that go through more than {MAX_HOPS} schemas in a row (from the "$ref" at {start}), more than the '
+        "toolkit follows"
+    )}
+
+
+def _chain_across_two_files(spec: Path, hops_each: int) -> None:
+    """``ext_01``'s table item starts a chain of *hops_each* ``$ref``s whose last names ``ext_02``, where *hops_each*
+    more follow: one walk of ``ext_01`` follows both (DEVSPEC-355, across the folder)."""
+    path = spec / "extensions" / SCHEMA_NAME
+    first = json.loads(path.read_text(encoding="utf-8"))
+    defs = first.setdefault("$defs", {})
+    for index in range(hops_each - 1):
+        defs[f"d{index}"] = {"allOf": [{"$ref": f"#/$defs/d{index + 1}"}]}
+    defs[f"d{hops_each - 1}"] = {"allOf": [{"$ref": "vc:ext-02-cache#/$defs/e0"}]}
+    _item(first).setdefault("allOf", []).append({"$ref": "#/$defs/d0"})
+    path.write_text(json.dumps(first, indent=2), encoding="utf-8")
+    chain = {f"e{index}": {"allOf": [{"$ref": f"#/$defs/e{index + 1}"}]} for index in range(hops_each - 1)}
+    chain[f"e{hops_each - 1}"] = {"type": "object"}
+    (spec / "extensions" / SECOND).write_text(json.dumps({"$id": "vc:ext-02-cache", "type": "object", "$defs": chain}), encoding="utf-8")
+
+
+def test_a_chain_of_refs_across_two_files_within_the_hop_limit_is_accepted(tmp_path: Path) -> None:
+    spec = _spec(tmp_path / "spec")
+    _chain_across_two_files(spec, 40)
+    found = _found(spec)
+    assert sorted(found.accepted) == [URI, "vc:ext-02-cache"] and found.refused == {}, found.refused
+
+
+def test_a_chain_of_refs_across_two_files_past_the_hop_limit_refuses_the_file_it_starts_in(tmp_path: Path) -> None:
+    """2 files x 60 hops: each file's own chain is within the limit, the walk of ``ext_01`` is not; one refusal, on ``ext_01``."""
+    spec = _spec(tmp_path / "spec")
+    _chain_across_two_files(spec, 60)
+    schema = json.loads((spec / "extensions" / SCHEMA_NAME).read_text(encoding="utf-8"))
+    start = f"{TABLES_POINTER}/items/allOf/{len(_item(schema)['allOf']) - 1}/$ref"
+    found = _found(spec)
+    assert list(found.accepted) == ["vc:ext-02-cache"], found.refused
+    assert found.refused == {SCHEMA_NAME: (
+        f'has "$ref"s that go through more than {MAX_HOPS} schemas in a row (from the "$ref" at {start}, by way of '
+        f"extensions/{SECOND}), more than the toolkit follows"
+    )}

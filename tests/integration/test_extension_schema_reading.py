@@ -256,3 +256,46 @@ def test_a_schema_file_one_level_past_the_stated_depth_is_one_finding_on_it(host
     found = _step_13_findings(host)
     assert [(finding["code"], finding.get("file")) for finding in found] == [("E520", SCHEMA_PLACE)], found
     assert TOO_DEEP in found[0]["message"], found
+
+
+# --- DEVSPEC-355 (the lead's ruling): a stated limit of "$ref" hops in a row ---------------------------------------------
+
+MAX_HOPS = 100
+"""The "$ref"s in a row a schema may chain through, as the texts state it."""
+
+
+def _ref_chain_in_a_file_at_the_depth_limit(hops: int) -> Change:
+    """The reviewer's refchain of *hops* ``$ref``s from the table item, ending in a nest of a keyword the walk of the
+    kinds follows (``a``, three frames a level) to ``LIMIT`` levels of the file: the worst case of both bounds at once."""
+    def change(schema: dict[str, Any]) -> None:
+        defs = schema.setdefault("$defs", {})
+        for index in range(hops - 1):
+            defs[f"d{index}"] = {"allOf": [{"$ref": f"#/$defs/d{index + 1}"}]}
+        nest: Any = {"type": "string"}
+        while 2 + _depth({"type": "object", "a": nest}) <= LIMIT:  # $defs is level 2 of the file
+            last = {"type": "object", "a": nest}
+            nest = {"a": nest}
+        defs[f"d{hops - 1}"] = last
+        tables(schema)["items"].setdefault("allOf", []).append({"$ref": "#/$defs/d0"})
+        assert _depth(schema) == LIMIT, _depth(schema)
+    return change
+
+
+def test_a_chain_of_refs_at_the_hop_limit_in_a_file_at_the_depth_limit_is_read_by_every_command(host: Path) -> None:
+    edit(_schema(host), _ref_chain_in_a_file_at_the_depth_limit(MAX_HOPS))
+    task = next(task["task_id"] for milestone in read(host / "spec" / "14_roadmap.json")["milestones"] for task in milestone["tasks"])
+    for argv, roots in (
+        (("spec-check", str(host / "spec"), "--json"), "three"), (("validate-all", str(host / "spec")), "three"), (("stale",), "three"),
+        (("node", "show", "tbl-reset-token"), "three"), (("trace", task, "--recipe", "16a"), "three"),
+        (("json", "schema", f"spec/{DATA_PLACE}", ".datastores[0].tables"), "repo"),
+    ):
+        done = specdev(host, *argv, roots=roots)
+        assert "Traceback" not in done.text and "ecursion" not in done.text, (argv, done.text[-2000:])
+    assert [finding for finding in _all_findings(host) if finding.get("file") == SCHEMA_PLACE] == []
+
+
+def test_a_chain_of_refs_one_hop_past_the_limit_is_one_finding_on_the_schema_file(host: Path) -> None:
+    edit(_schema(host), _ref_chain_in_a_file_at_the_depth_limit(MAX_HOPS + 1))
+    found = _step_13_findings(host)
+    assert [(finding["code"], finding.get("file")) for finding in found] == [("E520", SCHEMA_PLACE)], found
+    assert f'has "$ref"s that go through more than {MAX_HOPS} schemas in a row' in found[0]["message"], found
