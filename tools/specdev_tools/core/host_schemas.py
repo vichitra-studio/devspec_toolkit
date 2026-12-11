@@ -382,13 +382,15 @@ def _signature(folder: str, schema_files: tuple[str, ...]) -> tuple:
 
 
 MAX_DEPTH = 100
-"""The levels of objects and arrays an extension schema file may go down (its top object is level 1).  Every reader of
-the schema (the meta-schema check, the validator, the walks of the kinds and of the references) recurses once or more per
-level, so the one bound on the file is the bound on each of them.  Measured under the default stack of 1000 frames, with
-``spec-check``, ``validate-all`` and ``stale`` run inside a test: the costliest nesting, one schema keyword per level
-(``not``, about eight frames a level in the meta-schema check), ends in RecursionError from 117 levels; ``properties``
-from about 185, a keyword no reader walks past 300.  100 keeps that margin and holds 40 levels of ``allOf`` at an item
-(two levels of the file each)."""
+"""The levels of objects and arrays an extension schema file may go down (its top object is level 1).  The bound is on
+the nesting of the file: the readers that recurse once or more per level of it (the meta-schema check, the validator,
+the walks of the kinds and of the references) recurse no deeper than it allows.  A long chain of ``$ref`` hops between
+schemas of a shallow file is not bounded by it (each hop is a frame of the walk of the kinds, DEVSPEC-355).  Measured
+under the default stack of 1000 frames, with ``spec-check``, ``validate-all`` and ``stale`` run inside a test: the
+costliest nesting, one schema keyword per level (``not``, about eight frames a level in the meta-schema check), ends in
+RecursionError from 117 levels; ``properties`` from about 185; a keyword no reader walks still reads at 300.  At 100 the read
+holds for a caller up to about 190 frames deep; a deeper caller gets the same refusal from the meta-schema check (its
+RecursionError is caught), never a raised error.  100 holds 40 levels of ``allOf`` at an item (two levels of the file each)."""
 _TOO_DEEP = f"is nested too deep to be read: its objects and arrays go down more than the {MAX_DEPTH} levels the toolkit follows"
 
 
@@ -433,6 +435,8 @@ def _read_schema(path: str) -> tuple[Any, str | None]:
     except SchemaError as error:
         where = "/".join(str(part) for part in error.absolute_path)
         return document, f"is not a valid JSON Schema: {error.message}" + (f" (at /{where})" if where else "")
+    except RecursionError:  # a file within MAX_DEPTH, read by a caller with too few frames left for the check
+        return None, _TOO_DEEP
     return document, None
 
 

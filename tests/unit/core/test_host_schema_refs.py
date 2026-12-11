@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -529,3 +530,31 @@ def test_two_schemas_of_one_file_with_one_nested_id_refuse_the_file_naming_both(
         'has at /$defs/b/$id the "$id" of the schema at /$defs/a of this file ("vc:ext-01-database-dup"); a "$id" inside a file '
         "gives its schema that URI, and a URI names one schema: remove it, or give it a URI no other schema has"
     )
+
+
+# --- the final check, finding 3: a caller deep in the stack gets the refusal, never a RecursionError ------------------
+
+
+def _stack_depth() -> int:
+    frame, depth = sys._getframe(), 0
+    while frame is not None:
+        frame, depth = frame.f_back, depth + 1
+    return depth
+
+
+def _with_frames_left(left: int, call: Callable[[], Any]) -> Any:
+    """*call* run with about *left* frames left below the interpreter's recursion limit (a caller deep in the stack)."""
+    if sys.getrecursionlimit() - _stack_depth() <= left:
+        return call()
+    return _with_frames_left(left, call)
+
+
+def test_a_schema_within_the_bound_read_by_a_caller_deep_in_the_stack_is_refused_not_raised(tmp_path: Path) -> None:
+    """A file within ``MAX_DEPTH`` whose meta-schema check needs more frames than the caller has left (a chain of
+    ``not``, about eight frames a level) is the E520 of a file too deep to be read, as it was before the bound."""
+    deep: Any = {"type": "object"}
+    for _ in range(90):
+        deep = {"not": deep}
+    spec = _spec(tmp_path / "spec", lambda schema: schema.setdefault("$defs", {}).update(deep=deep))
+    found = _with_frames_left(300, lambda: _found(spec))
+    assert found.refused == {SCHEMA_NAME: "is nested too deep to be read: its objects and arrays go down more than the 100 levels the toolkit follows"}, found.refused

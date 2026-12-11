@@ -30,7 +30,8 @@ Bash surface is restricted to these subcommand families only:
 | Command | Mode | Purpose |
 |---|---|---|
 | `specdev step create <NN> --from <draft>` | author | Write the whole artifact of step NN from a draft file; refuses a step that already has a file |
-| `specdev step create 13 <extension-id> --from <draft> --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author, author-extend | Step 13 only: create the data file `spec/extensions/ext_NN_<topic>.json` of an extension the manifest declares; E767 when the entry or its schema file is missing, or the data file exists |
+| `specdev step create 13 <extension-id> --from <draft> --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author, author-extend, fix | Step 13 only: create the data file `spec/extensions/ext_NN_<topic>.json` of an extension the manifest declares; E767 when the entry or its schema file is missing, or the data file exists |
+| `specdev json patch spec/extensions/ext_NN_<topic>.json --batch <ops-file> --repo-root <toolkit>` | fix | Step 13 only: a data file moved from 1.1.1 that the gate refuses with `'id' is a required property` (and the same line for `owner`, `created_at`, `canonical_refs_used`): add the fields the lines name in one write, the ops file holding one `{"op": "patch", "path": ".<field>", "value": ...}` per line (`.canonical_refs_used` takes `[]`; `.owner` an owner of `vc:core:atoms#owner`; `.created_at` a timestamp such as `2026-12-03T00:00:00Z`), as move 3 of `workflow_migrate_1_2_0.md` shows |
 | `specdev json insert --step 13 '.<section>' '<item>' --repo-root <toolkit> --spec-root <spec> --git-root <root>` | author-extend, fix | Step 13 only: a NEW item at the top of an extension data file: the tool finds the one data file whose schema declares the section, inserts the item and writes the lock entries of its links |
 | `specdev json insert spec/extensions/ext_NN_<topic>.json '<section-path>' '<item>' --repo-root <toolkit>` | author-extend, fix | Step 13 only: the same by path, when the `--step 13` form is refused because two data files declare the section (the refusal prints this command for each); then `attest` the new item |
 | `specdev json patch spec/13_extension_manifest.json --batch <ops-file> --repo-root <toolkit>` | author-extend | Step 13 only: the first entry of a manifest whose status is `none-required`, or the removal of its last entry (status, rationale and entries in one write), as an E767 message prints it |
@@ -225,7 +226,9 @@ line of the invocation prompt. This agent reads it and branches.
    `"$ref"` that resolves to nothing) is corrected in that schema file with Edit. Read a finding that
    names a missing file in this order, and take the first that matches: (a) it contains
    `where 1.1.1 kept it`: the data file is at the top of `spec/`; move it, not edit it, to the place
-   the finding names (`mkdir -p spec/extensions && git mv spec/<file> spec/extensions/<file>`);
+   the finding names (`mkdir -p spec/extensions && git mv spec/<file> spec/extensions/<file>`), and
+   when the gate then names step-base fields the moved file lacks (`'id' is a required property`, ...),
+   add them with the one `json patch spec/extensions/ext_NN_<topic>.json --batch` the table gives;
    (b) it contains `has no schema`: write the schema file with Write; (c) it contains `has no file`:
    create the data file with `specdev step create 13 <extension-id> --from .specdev/drafts/<extension-id>.json`
    (the draft written with Write first), never with Write. An E320 (a section that is not a property of

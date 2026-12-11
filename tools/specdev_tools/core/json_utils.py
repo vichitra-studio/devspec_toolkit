@@ -220,8 +220,10 @@ def schema_documents(schema_dir: str, spec_root: Optional[str] = None) -> Tuple[
 
 def schema_ref_resolver(documents: Dict[str, Any], uri: str) -> Callable[[dict], Optional[dict]]:
     """The ``resolve_ref`` of ``schema_nav.effective_schema`` for the schema *uri* of *documents*: each ``$ref`` read by
-    ``host_schemas.RefReader``, as the validator reads it (the base in force where it stands, its pointer
-    percent-decoded, a schema named by a nested ``$id``); ``None`` for a ``$ref`` that names nothing."""
+    ``host_schemas.RefReader``, as the validator reads it (its pointer percent-decoded, a schema named by a nested
+    ``$id``), against the base in force where its holder stands when the holder is a schema object of *documents*
+    itself, and against *uri* otherwise.  ``effective_schema`` hands it such objects: a ``$ref`` at the top of a schema
+    a ``$ref`` named is resolved on that schema, not on a copy of it.  ``None`` for a ``$ref`` that names nothing."""
     reader = RefReader(documents)
 
     def resolve(node: dict) -> Optional[dict]:

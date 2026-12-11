@@ -100,6 +100,7 @@ def _split_effective(
     The second value is empty unless *include_conditionals*; among conditional branches the later one wins, and inside
     one branch its own declaration wins over a branch nested in it.
     """
+    carried: dict[str, Any] = {}  # the conditional properties of a target read through a $ref at its top
     # --- Step 1: resolve $ref ---
     # JSON Schema 2020-12: keywords beside ``$ref`` apply together with the
     # target.  After the ref resolves to dict R, the effective node is R
@@ -122,6 +123,11 @@ def _split_effective(
             # a harmless empty branch rather than crashing.  See resolve_ref
             # contract in the docstring — returning the input node is incorrect.
             return {"properties": {}, "required": []}, {}
+        if "$ref" in resolved:
+            # A $ref at the top of the target is resolved on the target itself, not on the copy below: the caller's
+            # resolver may read a $ref against the base in force where its holder stands (a nested "$id"), which a
+            # copy no longer has.  The result is the target's effective node; its conditional branches are carried.
+            resolved, carried = _split_effective(resolved, resolve_ref, include_conditionals, _seen | {ref})
         merged: dict[str, Any] = dict(resolved)
         for key, value in node.items():
             if key == "$ref" or key in _CONSUMED_KEYWORDS:
@@ -155,7 +161,7 @@ def _split_effective(
     required: list[str] = list(node.get("required", []))
 
     # --- Step 4: merge allOf branches (always) ---
-    conditional: dict[str, Any] = {}
+    conditional: dict[str, Any] = dict(carried)
     for branch in node.get("allOf", []) or []:
         if not isinstance(branch, dict):
             continue

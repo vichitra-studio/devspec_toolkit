@@ -3375,8 +3375,10 @@ changes:
     description: >
       json schema and json insert read a $ref of a schema as the validator
       does (host_schemas.RefReader): a percent-encoded pointer and a schema
-      named by a nested $id are followed, so json schema describes the field
-      and json insert creates an absent array the schema declares there.
+      named by a nested $id are followed, and a relative $ref at the top of
+      such a schema (or of a schema of another file) is read against that
+      schema's base, so json schema describes the field and json insert
+      creates an absent array the schema declares there.
     breaking: false
     migration:
       action: none
