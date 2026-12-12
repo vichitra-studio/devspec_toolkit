@@ -1,0 +1,97 @@
+[
+  {
+    "id": "PWRESET_TOKEN_VALIDITY_01",
+    "realises": [
+      "tc-token-validity-conditions"
+    ],
+    "description": "This item is satisfied when the confirm handler writes a new password hash only after the token passed the expiry check, the redemption check and the signature check, in that order.",
+    "type": "behavior",
+    "layer": "api",
+    "implementation": {
+      "actions": [
+        {
+          "id": "a01",
+          "type": "file_edit",
+          "target": "src/routes/password-resets/confirm.ts",
+          "description": "Order the three checks before the hash write and return before the write when one fails."
+        }
+      ]
+    }
+  },
+  {
+    "id": "PWRESET_TOKEN_EXPIRY_CLAUSE_01",
+    "realises": [
+      "tc-expired-token-clause"
+    ],
+    "description": "This item is satisfied when a confirm request with a token issued 31 minutes earlier gets HTTP 410 with error token-expired and the stored hash is not written.",
+    "type": "behavior",
+    "layer": "api",
+    "implementation": {
+      "actions": [
+        {
+          "id": "a01",
+          "type": "file_edit",
+          "target": "src/routes/password-resets/confirm.ts",
+          "description": "Compare the issue time of the token with the lifetime of the policy and answer 410 before any write."
+        }
+      ]
+    }
+  },
+  {
+    "id": "PWRESET_TOKEN_REDEEMED_CLAUSE_01",
+    "realises": [
+      "tc-redeemed-token-clause"
+    ],
+    "description": "This item is satisfied when the second and every later confirm request with one token gets HTTP 410 with error token-expired.",
+    "type": "behavior",
+    "layer": "api",
+    "implementation": {
+      "actions": [
+        {
+          "id": "a01",
+          "type": "file_edit",
+          "target": "src/routes/password-resets/confirm.ts",
+          "description": "Mark the token redeemed in the transaction that writes the hash and refuse a token that is marked."
+        }
+      ]
+    }
+  },
+  {
+    "id": "PWRESET_MAIL_SINGLE_LINK_01",
+    "realises": [
+      "tc-reset-mail-single-link"
+    ],
+    "description": "This item is satisfied when one reset request hands exactly one mail to the mail channel and the body of that mail holds exactly one link.",
+    "type": "behavior",
+    "layer": "api",
+    "implementation": {
+      "actions": [
+        {
+          "id": "a01",
+          "type": "file_edit",
+          "target": "src/mail/reset-mail.ts",
+          "description": "Render the reset mail with one link and send it once for each request."
+        }
+      ]
+    }
+  },
+  {
+    "id": "PWRESET_MAIL_LIFETIME_01",
+    "realises": [
+      "tc-reset-mail-states-lifetime"
+    ],
+    "description": "This item is satisfied when the body of the reset mail names a link lifetime of 30 minutes, read from the lifetime of the token policy.",
+    "type": "behavior",
+    "layer": "api",
+    "implementation": {
+      "actions": [
+        {
+          "id": "a01",
+          "type": "file_edit",
+          "target": "src/mail/reset-mail.ts",
+          "description": "Read the lifetime from the policy constant and print it in the body of the mail."
+        }
+      ]
+    }
+  }
+]

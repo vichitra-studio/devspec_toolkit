@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Any
 
 from ..core.errors import SpecError, make_error
+from ..graph.contract import normalise_text
+from ..graph.gitview import relative_path
 
 
 @dataclass(frozen=True)
@@ -72,7 +74,7 @@ class CanonicalRegistry:
                                             f"CANON_ID_COLLISION_PROJECT_WINS id={eid} (project entry overrides core)",
                                         )
                                     )
-                        manifest = _merge_manifest_data(manifest, project_manifest)
+                        manifest = merge_manifest_data(manifest, project_manifest)
 
         if manifest is None:
             return cls(entries={}, aliases={}, alias_status={}, load_errors=load_errors)
@@ -86,7 +88,7 @@ class CanonicalRegistry:
         alias_lifecycle: dict[tuple[str, str], dict] = {}
 
         def register_alias(kind: str, alias_value: str, target_id: str, status: str = "active") -> None:
-            normalized = _norm(alias_value)
+            normalized = normalise_label(alias_value)
             if not normalized:
                 return
             key = (kind, normalized)
@@ -129,7 +131,7 @@ class CanonicalRegistry:
             register_alias(kind, normalized, target_id, status=alias.get("status", "active"))
             lc = alias.get("lifecycle")
             if isinstance(lc, dict):
-                alias_lifecycle[(kind, _norm(normalized))] = lc
+                alias_lifecycle[(kind, normalise_label(normalized))] = lc
 
         return cls(entries=entries, aliases=aliases, alias_status=alias_status, load_errors=load_errors, alias_lifecycle=alias_lifecycle)
 
@@ -137,20 +139,20 @@ class CanonicalRegistry:
         return self.entries.get(canonical_id)
 
     def resolve_alias(self, kind: str, value: str) -> str | None:
-        key = (kind, _norm(value))
+        key = (kind, normalise_label(value))
         targets = self.aliases.get(key, set())
         if len(targets) == 1:
             return next(iter(targets))
         return None
 
     def alias_candidates(self, kind: str, value: str) -> list[str]:
-        return sorted(self.aliases.get((kind, _norm(value)), set()))
+        return sorted(self.aliases.get((kind, normalise_label(value)), set()))
 
     def alias_is_deprecated(self, kind: str, value: str) -> bool:
-        return self.alias_status.get((kind, _norm(value))) == "deprecated"
+        return self.alias_status.get((kind, normalise_label(value))) == "deprecated"
 
     def alias_is_sunset(self, kind: str, value: str) -> bool:
-        key = (kind, _norm(value))
+        key = (kind, normalise_label(value))
         lc = self.alias_lifecycle.get(key)
         if not isinstance(lc, dict):
             return False
@@ -190,7 +192,7 @@ class CanonicalRegistry:
             if len(candidates) > 1:
                 errs.append(make_error("E140", f"AMBIGUOUS_ALIAS kind={kind} alias={alias_used} candidates={candidates}"))
             elif self.alias_is_deprecated(kind, alias_used):
-                lc = self.alias_lifecycle.get((kind, _norm(alias_used)), {})
+                lc = self.alias_lifecycle.get((kind, normalise_label(alias_used)), {})
                 replaced_by = lc.get("replaced_by", "")
                 if self.alias_is_sunset(kind, alias_used):
                     errs.append(make_error("E125", f"ALIAS_SUNSET_EXPIRED kind={kind} alias={alias_used} replaced_by={replaced_by}"))
@@ -199,7 +201,32 @@ class CanonicalRegistry:
         return errs
 
 
-def _norm(value: str) -> str:
+def load_tier_entries(
+    repo_root: str,
+    canon_dir: str = "canon",
+    project_canon_dir: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return the entries of the toolkit and project canon tiers, ordered by id.
+
+    The project entry wins over the toolkit entry of the same id (W421 is
+    recorded by ``CanonicalRegistry.load`` and not returned here).  A tier
+    that is absent contributes nothing.
+    """
+    registry = CanonicalRegistry.load(repo_root, canon_dir, project_canon_dir)
+    return [entry.payload for entry in sorted(registry.entries.values(), key=lambda e: e.id)]
+
+
+def label_matches_entry(label: str, entry: dict[str, Any]) -> bool:
+    """Whether *label* is the preferred label or an alias of *entry*, ignoring case, layout, quote and dash forms.
+
+    The one comparison of E607 and ``canon-accept`` for "is this the entry's label".
+    """
+    known = [entry["preferred_label"]] if isinstance(entry.get("preferred_label"), str) else []
+    known.extend(a for a in (entry.get("aliases") or []) if isinstance(a, str))
+    return not known or any(normalise_text(label).casefold() == normalise_text(k).casefold() for k in known)
+
+
+def normalise_label(value: str) -> str:
     # Treat whitespace, underscores, and hyphens as equivalent separators.
     tokens = [part for part in re.split(r"[\s_-]+", (value or "").lower().strip()) if part]
     return " ".join(tokens)
@@ -217,8 +244,8 @@ def _version_matches(actual: str, expected: str) -> bool:
 def _load_merged_manifest(root: Path, canon_dir: str) -> tuple[dict[str, Any] | None, list[SpecError]]:
     load_errors: list[SpecError] = []
     manifest_path = root / canon_dir / "manifest.json"
-    manifest = _read_json_file(manifest_path, load_errors, "invalid_manifest") if manifest_path.exists() else None
-    modular = _load_modular_manifest(root / canon_dir, load_errors)
+    manifest = read_json_file(manifest_path, load_errors, "invalid_manifest", root) if manifest_path.exists() else None
+    modular = load_modular_manifest(root / canon_dir, load_errors)
     if manifest is None and modular is None:
         combined = None
     elif manifest is None:
@@ -226,7 +253,7 @@ def _load_merged_manifest(root: Path, canon_dir: str) -> tuple[dict[str, Any] | 
     elif modular is None:
         combined = manifest
     else:
-        combined = _merge_manifest_data(manifest, modular)
+        combined = merge_manifest_data(manifest, modular)
 
     examples = _load_examples_manifests(root / canon_dir, load_errors)
     if examples is None:
@@ -234,7 +261,7 @@ def _load_merged_manifest(root: Path, canon_dir: str) -> tuple[dict[str, Any] | 
     if combined is None:
         return examples, load_errors
     # Manifest/modular entries take precedence over examples entries.
-    return _merge_manifest_data(examples, combined), load_errors
+    return merge_manifest_data(examples, combined), load_errors
 
 
 def _load_examples_manifests(canon_root: Path, load_errors: list[SpecError]) -> dict[str, Any] | None:
@@ -247,7 +274,7 @@ def _load_examples_manifests(canon_root: Path, load_errors: list[SpecError]) -> 
     found_any = False
 
     for example_file in sorted(examples_dir.glob("*.json")):
-        doc = _read_json_file(example_file, load_errors, "invalid_examples_file")
+        doc = read_json_file(example_file, load_errors, "invalid_examples_file", canon_root.parent)
         if not isinstance(doc, dict):
             continue
         raw_entries = doc.get("entries")
@@ -272,21 +299,32 @@ def _load_examples_manifests(canon_root: Path, load_errors: list[SpecError]) -> 
     }
 
 
-def _load_modular_manifest(canon_root: Path, load_errors: list[SpecError]) -> dict[str, Any] | None:
+def load_modular_manifest(canon_root: Path, load_errors: list[SpecError]) -> dict[str, Any] | None:
     aliases_path = canon_root / "aliases.json"
-    aliases_doc = _read_json_file(aliases_path, load_errors, "invalid_aliases") if aliases_path.exists() else None
+    aliases_doc = read_json_file(aliases_path, load_errors, "invalid_aliases", canon_root.parent) if aliases_path.exists() else None
 
     kinds_dir = canon_root / "kinds"
     kind_docs: list[tuple[Path, dict[str, Any]]] = []
     if kinds_dir.exists() and kinds_dir.is_dir():
         for kind_file in sorted(kinds_dir.glob("*.json")):
-            kind_doc = _read_json_file(kind_file, load_errors, "invalid_kind_file")
+            kind_doc = read_json_file(kind_file, load_errors, "invalid_kind_file", canon_root.parent)
             if isinstance(kind_doc, dict):
                 kind_docs.append((kind_file, kind_doc))
 
     if aliases_doc is None and not kind_docs:
         return None
+    return compose_modular_manifest(aliases_doc, aliases_path, kind_docs, load_errors, canon_root.parent)
 
+
+def compose_modular_manifest(
+    aliases_doc: dict[str, Any] | None,
+    aliases_path: Path,
+    kind_docs: list[tuple[Path, dict[str, Any]]],
+    load_errors: list[SpecError],
+    root: Path,
+) -> dict[str, Any]:
+    """The manifest-shaped view of already-read ``aliases.json`` and ``kinds/*.json`` documents; problems go to
+    *load_errors*, each file named from *root* (``canon_file_name``)."""
     entries: list[dict[str, Any]] = []
     registry_version: str | None = None
     for kind_file, kind_doc in kind_docs:
@@ -294,15 +332,15 @@ def _load_modular_manifest(canon_root: Path, load_errors: list[SpecError]) -> di
             registry_version = kind_doc["registry_version"]
         kind = kind_doc.get("kind")
         if not isinstance(kind, str) or not kind:
-            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} missing kind"))
+            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {canon_file_name(kind_file, root)} missing kind"))
             continue
         raw_entries = kind_doc.get("entries")
         if not isinstance(raw_entries, list):
-            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} entries must be an array"))
+            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {canon_file_name(kind_file, root)} entries must be an array"))
             continue
         for idx, raw in enumerate(raw_entries):
             if not isinstance(raw, dict):
-                load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} entries[{idx}] must be an object"))
+                load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {canon_file_name(kind_file, root)} entries[{idx}] must be an object"))
                 continue
             entry = dict(raw)
             entry_kind = entry.get("kind")
@@ -310,7 +348,7 @@ def _load_modular_manifest(canon_root: Path, load_errors: list[SpecError]) -> di
                 entry["kind"] = kind
             elif not isinstance(entry_kind, str) or entry_kind != kind:
                 load_errors.append(
-                    make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} entries[{idx}] kind mismatch expected={kind} got={entry_kind}")
+                    make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {canon_file_name(kind_file, root)} entries[{idx}] kind mismatch expected={kind} got={entry_kind}")
                 )
                 continue
             entries.append(entry)
@@ -321,11 +359,11 @@ def _load_modular_manifest(canon_root: Path, load_errors: list[SpecError]) -> di
             registry_version = aliases_doc["registry_version"]
         raw_aliases = aliases_doc.get("aliases")
         if not isinstance(raw_aliases, list):
-            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_aliases {aliases_path} aliases must be an array"))
+            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_aliases {canon_file_name(aliases_path, root)} aliases must be an array"))
             raw_aliases = []
         for idx, raw_alias in enumerate(raw_aliases):
             if not isinstance(raw_alias, dict):
-                load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_aliases {aliases_path} aliases[{idx}] must be an object"))
+                load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_aliases {canon_file_name(aliases_path, root)} aliases[{idx}] must be an object"))
                 continue
             aliases.append(raw_alias)
 
@@ -336,23 +374,23 @@ def _load_modular_manifest(canon_root: Path, load_errors: list[SpecError]) -> di
     }
 
 
-def _merge_manifest_data(manifest: dict[str, Any], modular: dict[str, Any]) -> dict[str, Any]:
+def merge_manifest_data(manifest: dict[str, Any], modular: dict[str, Any]) -> dict[str, Any]:
     entries_by_id: dict[str, dict[str, Any]] = {}
-    for raw in _iter_dicts(manifest.get("entries", [])):
+    for raw in iter_dicts(manifest.get("entries", [])):
         entry_id = raw.get("id")
         if isinstance(entry_id, str) and entry_id:
             entries_by_id[entry_id] = dict(raw)
-    for raw in _iter_dicts(modular.get("entries", [])):
+    for raw in iter_dicts(modular.get("entries", [])):
         entry_id = raw.get("id")
         if isinstance(entry_id, str) and entry_id:
             entries_by_id[entry_id] = dict(raw)
 
     aliases_by_key: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-    for raw in _iter_dicts(manifest.get("aliases", [])):
+    for raw in iter_dicts(manifest.get("aliases", [])):
         key = _alias_key(raw)
         if key is not None:
             aliases_by_key[key] = dict(raw)
-    for raw in _iter_dicts(modular.get("aliases", [])):
+    for raw in iter_dicts(modular.get("aliases", [])):
         key = _alias_key(raw)
         if key is not None:
             aliases_by_key[key] = dict(raw)
@@ -368,20 +406,28 @@ def _merge_manifest_data(manifest: dict[str, Any], modular: dict[str, Any]) -> d
     return merged
 
 
-def _read_json_file(path: Path, load_errors: list[SpecError], error_kind: str) -> dict[str, Any] | None:
+def canon_file_name(path: Path, root: Path) -> str:
+    """*path*, a file of a canon folder under *root*, as a message names it: relative to *root*, the folder that holds
+    the canon folder (the spec folder for the project canon, the toolkit for its core canon), so that no absolute path of
+    the host is printed (DEVSPEC-345, RR3 #5)."""
+    return relative_path(root, path)
+
+
+def read_json_file(path: Path, load_errors: list[SpecError], error_kind: str, root: Path) -> dict[str, Any] | None:
+    """The JSON object of the canon file *path*; ``None``, with an E520 that names it from *root*, when it cannot be read."""
     try:
         with path.open("r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
-        load_errors.append(make_error("E520", f"UNRESOLVED_INPUT {error_kind} {path} {exc}"))
+        load_errors.append(make_error("E520", f"UNRESOLVED_INPUT {error_kind} {canon_file_name(path, root)} {exc}"))
         return None
     if not isinstance(data, dict):
-        load_errors.append(make_error("E520", f"UNRESOLVED_INPUT {error_kind} {path} root must be an object"))
+        load_errors.append(make_error("E520", f"UNRESOLVED_INPUT {error_kind} {canon_file_name(path, root)} root must be an object"))
         return None
     return data
 
 
-def _iter_dicts(values: Any) -> list[dict[str, Any]]:
+def iter_dicts(values: Any) -> list[dict[str, Any]]:
     if not isinstance(values, list):
         return []
     return [value for value in values if isinstance(value, dict)]
@@ -394,4 +440,4 @@ def _alias_key(alias: dict[str, Any]) -> tuple[str, str, str, str] | None:
     status = alias.get("status", "active")
     if not isinstance(kind, str) or not isinstance(normalized, str) or not isinstance(target_id, str):
         return None
-    return (kind, _norm(normalized), target_id, str(status))
+    return (kind, normalise_label(normalized), target_id, str(status))

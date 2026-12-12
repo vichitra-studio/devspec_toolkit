@@ -4,11 +4,12 @@ import json
 import os
 import re as _re
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List
 
 from ..core.errors import SpecError, ensure_spec_errors, make_error
-from ..core.loaders import iter_spec_artifacts
-from ..core.seed_routing import resolve_seeds_for_step, resolve_seed_paths
+from ..core.constants import SEED_MANIFEST_FILE
+from ..core.loaders import read_json_object
+from ..core.seed_routing import resolve_seed_paths
 from .validate import validate_file
 
 
@@ -143,101 +144,22 @@ _project_root_from_spec_dir = project_root_from_spec_dir
 
 
 def _load_manifest(repo_root: str, project_root: str, errors: List[SpecError]) -> Dict:
-    manifest_path = os.path.join(project_root, "spec", "common", "seed_manifest.json")
+    """The seed manifest as an object; ``{}`` when it is missing, unreadable or no object.
+
+    It is validated as the file validator validates it in a walk of the spec folder (``schema_spec_root``), so each
+    finding names the file relative to the spec folder and ``spec-check`` merges it with the same finding of its
+    schema check (RR3 #4); a manifest that cannot be read, or that is no object, is that finding alone (RR3 #9).
+    """
+    spec_root = os.path.join(project_root, "spec")
+    manifest_path = os.path.join(spec_root, SEED_MANIFEST_FILE)
     if not os.path.exists(manifest_path):
-        errors.append(make_error("E520", f"Missing seed manifest: {manifest_path}"))
+        errors.append(make_error("E520", f"Missing seed manifest: spec/{SEED_MANIFEST_FILE}"))
         return {}
 
-    schema_errors = validate_file(repo_root, manifest_path)
+    schema_errors = validate_file(repo_root, manifest_path, schema_spec_root=spec_root)
     if schema_errors:
         errors.extend(ensure_spec_errors(schema_errors))
-
-    try:
-        with open(manifest_path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        errors.append(make_error("E520", f"Failed to read seed manifest: {manifest_path} ({e})"))
-        return {}
-
-
-def _step_from_path(path: str) -> str:
-    if os.sep + "impl_context" + os.sep in path:
-        return "16"
-    filename = os.path.basename(path)
-    if "_" in filename:
-        return filename.split("_", 1)[0]
-    return "unknown"
-
-
-def _collect_required_seeds(manifest: Dict, step_id: str) -> List[str]:
-    """Return the ordered list of seed IDs required by *step_id*.
-
-    Delegates to ``seed_routing.resolve_seeds_for_step``.  Returns only
-    *step_seed_ids* (second element of the tuple) — the seeds required by this
-    specific step, ordered by global_seed_order with extras appended.  The
-    global_seed_ids (first element) are intentionally discarded to avoid
-    widening W140 false-positives across all step–artifact pairs.
-    """
-    _, step_seed_ids = resolve_seeds_for_step(step_id, manifest)
-    return step_seed_ids
-
-
-_STOP_WORDS = frozenset({
-    "the", "this", "that", "with", "from", "have", "will", "been", "each",
-    "which", "their", "about", "would", "could", "should", "there", "these",
-    "those", "other", "after", "before", "where", "being", "does", "into",
-    "over", "only", "than", "them", "then", "they", "when", "also", "more",
-    "most", "some", "such", "very", "just", "like", "make", "made", "must",
-    "need", "used",
-})
-
-def _tokenize(text: str) -> set:
-    return {w for w in _re.findall(r"[a-z0-9]{4,}", text.lower()) if w not in _STOP_WORDS}
-
-
-def _check_seed_content_overlap(
-    spec_dir: str, manifest: Dict, project_root: str, errors: List[SpecError]
-) -> None:
-    # Resolve all seed IDs declared in the manifest to absolute paths.
-    # resolve_seed_paths does NOT existence-filter; we keep only paths that
-    # exist on disk, matching the prior behaviour.
-    all_seed_ids = [
-        s.get("seed_id") for s in manifest.get("seeds", [])
-        if isinstance(s, dict) and s.get("seed_id")
-    ]
-    raw_paths = resolve_seed_paths(manifest, all_seed_ids, project_root)
-    seed_paths: Dict[str, str] = {
-        sid: os.path.normpath(p)
-        for sid, p in raw_paths.items()
-        if os.path.isfile(os.path.normpath(p))
-    }
-
-    for file_path in iter_spec_artifacts(spec_dir):
-        try:
-            with open(file_path, "r", encoding="utf-8") as fh:
-                instance = json.load(fh)
-        except Exception:
-            continue
-        step_id = _step_from_path(file_path)
-        required_seeds = _collect_required_seeds(manifest, step_id)
-        if not required_seeds:
-            continue
-        spec_text = json.dumps(instance)
-        spec_tokens = _tokenize(spec_text)
-        for sid in required_seeds:
-            if sid not in seed_paths:
-                continue
-            try:
-                with open(seed_paths[sid], "r", encoding="utf-8") as fh:
-                    seed_text = fh.read()
-            except Exception:
-                continue
-            seed_tokens = _tokenize(seed_text)
-            shared = len(spec_tokens & seed_tokens)
-            if shared < 3:
-                errors.append(make_error(
-                    "W140", f"SEED_CONTENT_OVERLAP_LOW seed_id={sid} artifact={os.path.basename(file_path)} shared_tokens={shared}"
-                ))
+    return read_json_object(manifest_path) or {}
 
 
 def _count_substantive_out_of_scope(text: str) -> int:
@@ -313,9 +235,9 @@ def _check_step00_out_of_scope_thin(
     and the list is non-empty.  Counts across ALL seeds routed to step 00 and
     fires exactly once if the aggregate count < 3.
     """
-    step00_seed_ids: List[str] = manifest.get("step_requirements", {}).get("00") or []
-    # Guard: no step-00 routing at all, or explicit empty list → skip.
-    if not step00_seed_ids:
+    step00_seed_ids = _field(manifest, "step_requirements", dict).get("00") or []
+    # Guard: no step-00 routing at all, explicit empty list, or one of the wrong shape (the file validator's) → skip.
+    if not isinstance(step00_seed_ids, list) or not step00_seed_ids:
         return
 
     seed_paths = resolve_seed_paths(manifest, step00_seed_ids, project_root)
@@ -330,20 +252,36 @@ def _check_step00_out_of_scope_thin(
             continue
         total_substantive += _count_substantive_out_of_scope(text)
 
-    # Threshold 3 matches schema/00_charter.schema.json "out_of_scope": {"minItems": 3}.
-    # The value is restated inline (not read from the schema at runtime) by design:
-    # (1) it follows the validation layer's established mirror-with-comment convention
-    #     for schema-owned bounds (cf. step_16.py, step_16b.py, linter_utils.py); and
-    # (2) reading a Step-00 schema from the seed layer would couple seeds to Step 00 —
-    #     exactly the separation W555 exists to preserve.
-    # If that schema constraint is bumped, update this threshold to match.
+    # The threshold is a seed-quality heuristic, not a mirror of a schema bound.
+    # It is stated inline (not read from a schema at runtime) so the seed layer
+    # stays decoupled from Step 00, which is what W555 exists to preserve.
     if total_substantive < 3:
         errors.append(make_error(
             "W555",
             f"STEP00_SEED_OUT_OF_SCOPE_THIN seeds routed to step 00 supply"
-            f" {total_substantive} substantive out_of_scope item(s);"
-            f" charter schema requires minItems:3",
+            f" {total_substantive} out-of-scope or non-goal bullet(s);"
+            " at least 3 are expected",
         ))
+
+
+def _is_blank_file(path: str) -> bool:
+    """True when the file at *path* holds nothing but whitespace.
+
+    A file that cannot be opened is not reported here (the existence check
+    of ``lint_seeds`` is the only one that applies to it).
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return fh.read().strip() == ""
+    except OSError:
+        return False
+
+
+def _field(manifest: Dict, key: str, shape: type) -> Any:
+    """The field *key* of *manifest* when it has the *shape* (``list`` or ``dict``) its schema gives it, else an empty
+    one: a field of the wrong shape is the file validator's finding, not the lint's (RR3 #9)."""
+    value = manifest.get(key)
+    return value if isinstance(value, shape) else shape()
 
 
 def lint_seeds(
@@ -377,17 +315,18 @@ def lint_seeds(
             return errors
         errors.append(make_error("W570", f"GRACEFUL_SKIP project_root_mismatch: {msg}"))
     manifest = _load_manifest(repo_root, project_root, errors)
-    if not manifest:
+    seeds = manifest.get("seeds", [])
+    if not manifest or not isinstance(seeds, list) or not all(isinstance(seed, dict) for seed in seeds):
+        # No seeds to check against: a ``seeds`` of the wrong shape is the file validator's one finding, and a check of
+        # the ids that name seeds would only repeat it (RR3 #9).
         return errors
 
-    seed_ids = [s.get("seed_id") for s in manifest.get("seeds", []) if isinstance(s, dict)]
+    seed_ids = [s.get("seed_id") for s in seeds]
     if len(seed_ids) != len(set(seed_ids)):
         errors.append(make_error("E410", "CANONICAL_ALIAS_COLLISION Seed manifest has duplicate seed_id values."))
 
     # D19 fix: validate that each seed path exists on disk and doesn't escape project root
-    for seed in manifest.get("seeds", []):
-        if not isinstance(seed, dict):
-            continue
+    for seed in seeds:
         seed_id = seed.get("seed_id", "unknown")
         seed_path = seed.get("path")
         if not seed_path:
@@ -398,7 +337,12 @@ def lint_seeds(
             errors.append(make_error(
                 "E520",
                 f"Seed '{seed_id}' path '{seed_path}' does not exist or is not readable"
-                f" (resolved: {resolved})",
+                f" (resolved: {os.path.relpath(resolved, project_root)})",  # from the project root, never absolute (RR3 #5)
+            ))
+        elif _is_blank_file(resolved):
+            errors.append(make_error(
+                "E520",
+                f"Seed '{seed_id}' path '{seed_path}' is empty (a seed that a step reads must hold text)",
             ))
         try:
             common = os.path.commonpath(
@@ -413,34 +357,8 @@ def lint_seeds(
                 "E520", f"Seed '{seed_id}' path '{seed_path}' escapes project root (different drive)"
             ))
 
-    # G5: Reverse check — detect on-disk seeds not declared in manifest
-    declared_paths = set()
-    for seed in manifest.get("seeds", []):
-        if isinstance(seed, dict) and seed.get("path"):
-            declared_paths.add(os.path.normpath(os.path.join(project_root, seed["path"])))
-
-    # Derive scan directories from the parent directories of declared seed paths.
-    # This avoids the hardcoded "docs/seed" fallback that misfires when the
-    # host places seeds elsewhere.  Each unique parent is scanned once.
-    scan_dirs: set = set()
-    for seed in manifest.get("seeds", []):
-        if isinstance(seed, dict) and seed.get("path"):
-            seed_abs = os.path.normpath(os.path.join(project_root, seed["path"]))
-            scan_dirs.add(os.path.dirname(seed_abs))
-    for seed_dir_abs in scan_dirs:
-        if not os.path.isdir(seed_dir_abs):
-            continue
-        for fn in os.listdir(seed_dir_abs):
-            if not fn.endswith(".md"):
-                continue
-            on_disk_path = os.path.normpath(os.path.join(seed_dir_abs, fn))
-            if on_disk_path not in declared_paths:
-                errors.append(make_error(
-                    "W551", f"UNDECLARED_SEED on-disk seed '{fn}' not declared in seed_manifest.json"
-                ))
-
     seed_id_set = set(seed_ids)
-    for sid in manifest.get("global_seed_order", []):
+    for sid in _field(manifest, "global_seed_order", list):
         if sid not in seed_id_set:
             errors.append(make_error("E520", f"global_seed_order references unknown seed_id: {sid}"))
 
@@ -453,8 +371,8 @@ def lint_seeds(
     except Exception:
         _valid_steps = frozenset()
 
-    for step_id, reqs in manifest.get("step_requirements", {}).items():
-        for sid in reqs:
+    for step_id, reqs in _field(manifest, "step_requirements", dict).items():
+        for sid in reqs if isinstance(reqs, list) else ():
             if sid not in seed_id_set:
                 errors.append(make_error("E520", f"step_requirements[{step_id}] references unknown seed_id: {sid}"))
         if _valid_steps and step_id not in _valid_steps:
@@ -463,7 +381,6 @@ def lint_seeds(
                 f"SEED_STEP_UNKNOWN step_requirements[{step_id}] is not a known pipeline step",
             ))
 
-    _check_seed_content_overlap(spec_dir, manifest, project_root, errors)
     _check_step00_out_of_scope_thin(manifest, project_root, errors)
 
     return errors

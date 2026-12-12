@@ -1,0 +1,293 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "vc:ext-01-reset-token-policy",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "vc:core:step-base"
+    }
+  ],
+  "unevaluatedProperties": false,
+  "required": [
+    "key_material",
+    "policies",
+    "review_checks"
+  ],
+  "properties": {
+    "key_material": {
+      "type": "array",
+      "x-node": {
+        "kind": "key-material",
+        "role": "context",
+        "id": "key_id",
+        "contract": [
+          "purpose",
+          "algorithm",
+          "rotation_days"
+        ]
+      },
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key_id",
+          "purpose",
+          "algorithm",
+          "rotation_days",
+          "derives_from",
+          "signing_secret"
+        ],
+        "properties": {
+          "key_id": {
+            "$ref": "vc:core:atoms#kebabId"
+          },
+          "purpose": {
+            "type": "string",
+            "minLength": 1
+          },
+          "algorithm": {
+            "type": "string",
+            "minLength": 1
+          },
+          "rotation_days": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "lifecycle": {
+            "$ref": "vc:core:graph#lifecycle"
+          },
+          "aliases": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "vc:core:atoms#kebabId"
+            }
+          },
+          "derives_from": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "vc:core:atoms#kebabId"
+            },
+            "x-link": {
+              "kinds": [
+                "component"
+              ],
+              "required": true
+            }
+          },
+          "signing_secret": {
+            "$ref": "vc:core:atoms#kebabId",
+            "description": "The id of the secret (step 02a) that holds the key. A plain field, not a link: relies_on names a third party only, no verb's meaning states that an item uses a secret, and the closed set of verbs is enough (design 4.3); as data it gets no lock entry and no check of the id."
+          }
+        }
+      }
+    },
+    "policies": {
+      "type": "array",
+      "x-node": {
+        "kind": "token-policy",
+        "role": "obligation-system",
+        "id": "policy_id",
+        "contract": [
+          "statement",
+          "lifetime_minutes",
+          "scope",
+          "scope_reason"
+        ]
+      },
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "policy_id",
+          "statement",
+          "lifetime_minutes",
+          "clauses",
+          "derives_from",
+          "signing_key",
+          "verified_by"
+        ],
+        "allOf": [
+          {
+            "$ref": "vc:core:graph#scopeReasonRule"
+          }
+        ],
+        "properties": {
+          "policy_id": {
+            "$ref": "vc:core:atoms#kebabId"
+          },
+          "statement": {
+            "type": "string",
+            "minLength": 1
+          },
+          "lifetime_minutes": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "lifecycle": {
+            "$ref": "vc:core:graph#lifecycle"
+          },
+          "scope": {
+            "$ref": "vc:core:graph#scope"
+          },
+          "scope_reason": {
+            "$ref": "vc:core:graph#scopeReason"
+          },
+          "aliases": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "vc:core:atoms#kebabId"
+            }
+          },
+          "derives_from": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "vc:core:atoms#kebabId"
+            },
+            "x-link": {
+              "kinds": [
+                "fr"
+              ],
+              "required": true
+            }
+          },
+          "signing_key": {
+            "$ref": "vc:core:atoms#kebabId",
+            "description": "The id of the key material that signs the tokens of the policy. A plain field, not a link: a dependency between two kinds of the extension is data."
+          },
+          "verified_by": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "vc:core:atoms#kebabId"
+            },
+            "x-link": {
+              "kinds": [
+                "fixture",
+                "job"
+              ],
+              "required": true
+            }
+          },
+          "clauses": {
+            "type": "array",
+            "minItems": 1,
+            "x-node": {
+              "kind": "policy-clause",
+              "role": "obligation-system",
+              "id": "clause_id",
+              "contract": [
+                "text",
+                "on_violation",
+                "scope",
+                "scope_reason"
+              ]
+            },
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "clause_id",
+                "text",
+                "on_violation",
+                "derives_from",
+                "verified_by"
+              ],
+              "allOf": [
+                {
+                  "$ref": "vc:core:graph#scopeReasonRule"
+                }
+              ],
+              "properties": {
+                "clause_id": {
+                  "$ref": "vc:core:atoms#kebabId"
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "on_violation": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "lifecycle": {
+                  "$ref": "vc:core:graph#lifecycle"
+                },
+                "scope": {
+                  "$ref": "vc:core:graph#scope"
+                },
+                "scope_reason": {
+                  "$ref": "vc:core:graph#scopeReason"
+                },
+                "aliases": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  }
+                },
+                "derives_from": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  },
+                  "x-link": {
+                    "kinds": [
+                      "criterion",
+                      "invariant"
+                    ],
+                    "required": true
+                  }
+                },
+                "constrains": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  },
+                  "x-link": {
+                    "kinds": [
+                      "api"
+                    ],
+                    "required": false
+                  }
+                },
+                "verified_by": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  },
+                  "x-link": {
+                    "kinds": [
+                      "fixture",
+                      "job"
+                    ],
+                    "required": true
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "review_checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

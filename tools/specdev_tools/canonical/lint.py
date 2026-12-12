@@ -14,14 +14,27 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 from typing import Any
 
-from jsonschema import Draft202012Validator
 from jsonschema.exceptions import _WrappedReferencingError  # type: ignore[attr-defined]
 from ..core.errors import SpecError, make_error
-from ..core.registry import SchemaRegistry
+from ..core.registry import SchemaRegistry, get_schema_validator, get_shared_registry
+from ..graph.gitview import relative_inside
+from .registry import (
+    canon_file_name,
+    compose_modular_manifest,
+    iter_dicts,
+    merge_manifest_data,
+    normalise_label,
+    read_json_file,
+)
+
+CANON_MANIFEST_FILE = "manifest.json"
+CANON_ALIASES_FILE = "aliases.json"
+CANON_KINDS_DIR = "kinds"
+"""The files of a canon folder this lint reads and checks against their schemas: the manifest, the aliases and each
+``kinds/*.json`` (``is_checked_by_the_canon_lint``)."""
 
 CANON_ALIASES_SCHEMA_URI = "vc:canon:aliases"
 CANON_KIND_SCHEMA_URI = "vc:canon:kind"
@@ -33,24 +46,33 @@ def lint_canon_dir(
     canon_dir: str = "canon",
     require_manifest_schema_registration: bool = True,
     schema_registry_root: str | None = None,
+    *,
+    name_root: str | None = None,
 ) -> list[SpecError]:
+    """The findings of the canon folder *canon_dir* of *repo_root*.
+
+    A finding names a file relative to *name_root* (the git root of the host) when the folder lies inside it, else
+    relative to *repo_root*: no absolute path of the host is printed, and the toolkit's ``canon/manifest.json`` of a
+    submodule host reads ``devspec_toolkit/canon/manifest.json``, apart from the project's (RR3 #5).
+    """
     root = Path(os.path.abspath(repo_root))
     canon_root = root / canon_dir
+    names = _name_base(root, canon_root, name_root)
     if not canon_root.exists():
-        return [make_error("E520", f"UNRESOLVED_INPUT canon directory not found: {canon_root}. "
+        return [make_error("E520", f"UNRESOLVED_INPUT canon directory not found: {canon_file_name(canon_root, names)}. "
                     f"Expected 'canon' (toolkit core) or use --spec-root for project canon. "
                     f"For submodule deployments: specdev canonical-lint canon --repo-root ./devspec_toolkit --spec-root ./spec")]
-    manifest_path = root / canon_dir / "manifest.json"
-    aliases_path = canon_root / "aliases.json"
-    kinds_dir = canon_root / "kinds"
+    manifest_path = canon_root / CANON_MANIFEST_FILE
+    aliases_path = canon_root / CANON_ALIASES_FILE
+    kinds_dir = canon_root / CANON_KINDS_DIR
     sr_root = Path(os.path.abspath(schema_registry_root)) if schema_registry_root else root
     registry_path = sr_root / "tools" / "schema_registry.json"
     fallback_registry_path = sr_root / "schema_registry.json"
 
     errs: list[SpecError] = []
-    manifest = _load_json_object(manifest_path, "invalid_manifest", errs) if manifest_path.exists() else None
-    aliases_doc = _load_json_object(aliases_path, "invalid_aliases", errs) if aliases_path.exists() else None
-    kind_docs = _load_kind_docs(kinds_dir, errs) if kinds_dir.exists() else []
+    manifest = read_json_file(manifest_path, errs, "invalid_manifest", names) if manifest_path.exists() else None
+    aliases_doc = read_json_file(aliases_path, errs, "invalid_aliases", names) if aliases_path.exists() else None
+    kind_docs = _load_kind_docs(kinds_dir, errs, names) if kinds_dir.exists() else []
     canonical_docs_present = manifest is not None or aliases_doc is not None or bool(kind_docs)
 
     schema_registry = _load_schema_registry_if_available(sr_root, errs)
@@ -67,29 +89,29 @@ def lint_canon_dir(
     if schema_registry is not None:
         if manifest is not None:
             if _schema_uri_registered(schema_registry, CANON_MANIFEST_SCHEMA_URI):
-                errs.extend(_validate_doc_schema(schema_registry, manifest, manifest_path, CANON_MANIFEST_SCHEMA_URI))
+                errs.extend(_validate_doc_schema(schema_registry, manifest, canon_file_name(manifest_path, names), CANON_MANIFEST_SCHEMA_URI))
             elif require_manifest_schema_registration:
                 errs.append(
-                    make_error("E520", f"UNRESOLVED_INPUT schema_uri_not_registered uri={CANON_MANIFEST_SCHEMA_URI} file={manifest_path}")
+                    make_error("E520", f"UNRESOLVED_INPUT schema_uri_not_registered uri={CANON_MANIFEST_SCHEMA_URI} file={canon_file_name(manifest_path, names)}")
                 )
         if aliases_doc is not None:
-            errs.extend(_validate_doc_schema(schema_registry, aliases_doc, aliases_path, CANON_ALIASES_SCHEMA_URI))
+            errs.extend(_validate_doc_schema(schema_registry, aliases_doc, canon_file_name(aliases_path, names), CANON_ALIASES_SCHEMA_URI))
         for kind_file, kind_doc in kind_docs:
-            errs.extend(_validate_doc_schema(schema_registry, kind_doc, kind_file, CANON_KIND_SCHEMA_URI))
+            errs.extend(_validate_doc_schema(schema_registry, kind_doc, canon_file_name(kind_file, names), CANON_KIND_SCHEMA_URI))
 
     modular_present = aliases_doc is not None or bool(kind_docs)
     if not manifest_path.exists() and not modular_present:
         if errs:
             return errs
-        return [make_error("E520", f"UNRESOLVED_INPUT missing {manifest_path}")]
+        return [make_error("E520", f"UNRESOLVED_INPUT missing {canon_file_name(manifest_path, names)}")]
     if manifest is None and manifest_path.exists() and not modular_present:
         return errs
 
-    modular_manifest = _compose_modular_manifest(aliases_doc, aliases_path, kind_docs, errs) if modular_present else None
+    modular_manifest = compose_modular_manifest(aliases_doc, aliases_path, kind_docs, errs, names) if modular_present else None
 
     if manifest is not None and modular_manifest is not None:
         errs.extend(_detect_manifest_modular_drift(manifest, modular_manifest, manifest_file=str(manifest_path.relative_to(root))))
-        merged = _merge_manifest_data(manifest, modular_manifest)
+        merged = merge_manifest_data(manifest, modular_manifest)
     elif manifest is not None:
         merged = manifest
     elif modular_manifest is not None:
@@ -151,7 +173,7 @@ def lint_manifest(manifest: dict[str, Any]) -> list[SpecError]:
                 continue
             if kind is None or cid is None:
                 continue
-            key = (kind, _norm(alias))
+            key = (kind, normalise_label(alias))
             entry_alias_targets.setdefault(key, set()).add(cid)
 
     for i, alias in enumerate(aliases):
@@ -176,7 +198,7 @@ def lint_manifest(manifest: dict[str, Any]) -> list[SpecError]:
             continue
 
         kind = kind_raw
-        normalized = _norm(normalized_raw)
+        normalized = normalise_label(normalized_raw)
         key = (kind, normalized)
         if status == "active":
             if key in seen_aliases:
@@ -220,123 +242,17 @@ def _validate_lifecycle(entry: dict[str, Any]) -> list[SpecError]:
     return errs
 
 
-def _norm(value: str) -> str:
-    tokens = [part for part in re.split(r"[\s_-]+", (value or "").strip().lower()) if part]
-    return " ".join(tokens)
-
-
-def _load_json_object(path: Path, error_kind: str, errs: list[SpecError]) -> dict[str, Any] | None:
-    try:
-        with path.open("r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, json.JSONDecodeError) as exc:
-        errs.append(make_error("E520", f"UNRESOLVED_INPUT {error_kind} {path} {exc}"))
-        return None
-    if not isinstance(data, dict):
-        errs.append(make_error("E520", f"UNRESOLVED_INPUT {error_kind} {path} root must be an object"))
-        return None
-    return data
-
-
-def _load_kind_docs(kinds_dir: Path, errs: list[SpecError]) -> list[tuple[Path, dict[str, Any]]]:
+def _load_kind_docs(kinds_dir: Path, errs: list[SpecError], root: Path) -> list[tuple[Path, dict[str, Any]]]:
     docs: list[tuple[Path, dict[str, Any]]] = []
     if not kinds_dir.is_dir():
-        errs.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kinds_dir {kinds_dir}"))
+        errs.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kinds_dir {canon_file_name(kinds_dir, root)}"))
         return docs
     for kind_file in sorted(kinds_dir.glob("*.json")):
-        doc = _load_json_object(kind_file, "invalid_kind_file", errs)
+        doc = read_json_file(kind_file, errs, "invalid_kind_file", root)
         if doc is None:
             continue
         docs.append((kind_file, doc))
     return docs
-
-
-def _compose_modular_manifest(
-    aliases_doc: dict[str, Any] | None,
-    aliases_path: Path,
-    kind_docs: list[tuple[Path, dict[str, Any]]],
-    errs: list[SpecError],
-) -> dict[str, Any]:
-    entries: list[dict[str, Any]] = []
-    registry_version: str | None = None
-
-    for kind_file, doc in kind_docs:
-        kind = doc.get("kind")
-        if registry_version is None and isinstance(doc.get("registry_version"), str):
-            registry_version = doc["registry_version"]
-        if not isinstance(kind, str) or not kind:
-            errs.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} missing kind"))
-            continue
-        raw_entries = doc.get("entries")
-        if not isinstance(raw_entries, list):
-            errs.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} entries must be an array"))
-            continue
-        for idx, raw in enumerate(raw_entries):
-            if not isinstance(raw, dict):
-                errs.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} entries[{idx}] must be an object"))
-                continue
-            entry = dict(raw)
-            entry_kind = entry.get("kind")
-            if entry_kind is None:
-                entry["kind"] = kind
-            elif entry_kind != kind:
-                errs.append(
-                    make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} entries[{idx}] kind mismatch expected={kind} got={entry_kind}")
-                )
-                continue
-            entries.append(entry)
-
-    aliases: list[dict[str, Any]] = []
-    if aliases_doc is not None:
-        if registry_version is None and isinstance(aliases_doc.get("registry_version"), str):
-            registry_version = aliases_doc["registry_version"]
-        raw_aliases = aliases_doc.get("aliases")
-        if not isinstance(raw_aliases, list):
-            errs.append(make_error("E520", f"UNRESOLVED_INPUT invalid_aliases {aliases_path} aliases must be an array"))
-            raw_aliases = []
-        for idx, raw in enumerate(raw_aliases):
-            if not isinstance(raw, dict):
-                errs.append(make_error("E520", f"UNRESOLVED_INPUT invalid_aliases aliases[{idx}] must be an object"))
-                continue
-            aliases.append(dict(raw))
-
-    return {
-        "registry_version": registry_version or "1.0.0",
-        "entries": entries,
-        "aliases": aliases,
-    }
-
-
-def _merge_manifest_data(manifest: dict[str, Any], modular: dict[str, Any]) -> dict[str, Any]:
-    entries_by_id: dict[str, dict[str, Any]] = {}
-    for raw in _iter_dicts(manifest.get("entries")):
-        entry_id = raw.get("id")
-        if isinstance(entry_id, str) and entry_id:
-            entries_by_id[entry_id] = dict(raw)
-    for raw in _iter_dicts(modular.get("entries")):
-        entry_id = raw.get("id")
-        if isinstance(entry_id, str) and entry_id:
-            entries_by_id[entry_id] = dict(raw)
-
-    aliases_by_key: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-    for raw in _iter_dicts(manifest.get("aliases")):
-        key = _alias_key(raw)
-        if key is not None:
-            aliases_by_key[key] = dict(raw)
-    for raw in _iter_dicts(modular.get("aliases")):
-        key = _alias_key(raw)
-        if key is not None:
-            aliases_by_key[key] = dict(raw)
-
-    merged = dict(manifest)
-    merged["registry_version"] = (
-        modular.get("registry_version")
-        if isinstance(modular.get("registry_version"), str)
-        else manifest.get("registry_version", "1.0.0")
-    )
-    merged["entries"] = [entries_by_id[k] for k in sorted(entries_by_id.keys())]
-    merged["aliases"] = [aliases_by_key[k] for k in sorted(aliases_by_key.keys())]
-    return merged
 
 
 def _detect_manifest_modular_drift(
@@ -391,33 +307,17 @@ def _detect_manifest_modular_drift(
 
 def _entries_by_id(entries: Any) -> dict[str, dict[str, Any]]:
     out: dict[str, dict[str, Any]] = {}
-    for entry in _iter_dicts(entries):
+    for entry in iter_dicts(entries):
         entry_id = entry.get("id")
         if isinstance(entry_id, str) and entry_id:
             out[entry_id] = entry
     return out
 
 
-def _iter_dicts(values: Any) -> list[dict[str, Any]]:
-    if not isinstance(values, list):
-        return []
-    return [value for value in values if isinstance(value, dict)]
-
-
-def _alias_key(alias: dict[str, Any]) -> tuple[str, str, str, str] | None:
-    kind = alias.get("kind")
-    normalized = alias.get("normalized")
-    target_id = alias.get("target_id")
-    status = alias.get("status", "active")
-    if not isinstance(kind, str) or not isinstance(normalized, str) or not isinstance(target_id, str):
-        return None
-    return (kind, _norm(normalized), target_id, str(status))
-
-
 def _alias_signature(alias: dict[str, Any]) -> str:
     normalized = dict(alias)
     if isinstance(normalized.get("normalized"), str):
-        normalized["normalized"] = _norm(normalized["normalized"])
+        normalized["normalized"] = normalise_label(normalized["normalized"])
     return _json_sig(normalized)
 
 
@@ -427,7 +327,7 @@ def _json_sig(value: Any) -> str:
 
 def _effective_alias_signatures(manifest: dict[str, Any]) -> set[str]:
     aliases: set[str] = set()
-    for entry in _iter_dicts(manifest.get("entries")):
+    for entry in iter_dicts(manifest.get("entries")):
         kind = entry.get("kind")
         entry_id = entry.get("id")
         if not isinstance(kind, str) or not isinstance(entry_id, str):
@@ -438,7 +338,7 @@ def _effective_alias_signatures(manifest: dict[str, Any]) -> set[str]:
                 _json_sig(
                     {
                         "kind": kind,
-                        "normalized": _norm(preferred_label),
+                        "normalized": normalise_label(preferred_label),
                         "target_id": entry_id,
                         "status": "active",
                     }
@@ -452,13 +352,13 @@ def _effective_alias_signatures(manifest: dict[str, Any]) -> set[str]:
                         _json_sig(
                             {
                                 "kind": kind,
-                                "normalized": _norm(alias),
+                                "normalized": normalise_label(alias),
                                 "target_id": entry_id,
                                 "status": "active",
                             }
                         )
                     )
-    for alias in _iter_dicts(manifest.get("aliases")):
+    for alias in iter_dicts(manifest.get("aliases")):
         aliases.add(_alias_signature(alias))
     return aliases
 
@@ -469,7 +369,7 @@ def _load_schema_registry_if_available(root: Path, errs: list[SpecError]) -> Sch
     if not registry_path.exists() and not fallback_path.exists():
         return None
     try:
-        return SchemaRegistry(str(root))
+        return get_shared_registry(str(root))
     except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
         errs.append(make_error("E520", f"UNRESOLVED_INPUT schema_registry_bootstrap_failed detail={exc}"))
         return None
@@ -478,7 +378,7 @@ def _load_schema_registry_if_available(root: Path, errs: list[SpecError]) -> Sch
 def _validate_doc_schema(
     schema_registry: SchemaRegistry,
     data: dict[str, Any],
-    path: Path,
+    path: str,
     schema_uri: str,
 ) -> list[SpecError]:
     errs: list[SpecError] = []
@@ -489,12 +389,7 @@ def _validate_doc_schema(
     except json.JSONDecodeError as exc:
         return [make_error("E520", f"UNRESOLVED_INPUT schema_json_decode_failed uri={schema_uri} detail={exc}")]
 
-    reg = schema_registry.to_referencing_registry()
-    validator = Draft202012Validator(
-        schema,
-        registry=reg,
-        format_checker=Draft202012Validator.FORMAT_CHECKER,
-    )
+    validator = get_schema_validator(schema_registry, schema_uri, schema)
     try:
         validation_errors = sorted(validator.iter_errors(data), key=lambda e: tuple(e.path))
     except _WrappedReferencingError as exc:
@@ -516,12 +411,19 @@ def lint_canon_dirs(
     project_canon_dir: str | None = None,
     schema_registry_root: str | None = None,
     require_manifest_schema_registration: bool = True,
+    *,
+    name_root: str | None = None,
 ) -> list[SpecError]:
-    """Lint core canon and, if present, project canon. Returns combined errors."""
+    """Lint core canon and, if present, project canon. Returns combined errors.
+
+    The core canon's files are named from *name_root* (the git root) when they lie inside it; the project canon's,
+    from the folder that holds it (the spec folder): see ``lint_canon_dir``.
+    """
     errs = lint_canon_dir(
         repo_root,
         canon_dir=canon_dir,
         require_manifest_schema_registration=require_manifest_schema_registration,
+        name_root=name_root,
     )
     if project_canon_dir is not None:
         project_path = Path(os.path.abspath(project_canon_dir))
@@ -537,6 +439,26 @@ def lint_canon_dirs(
                 )
             )
     return errs
+
+
+def is_checked_by_the_canon_lint(canon_root: str, path: str) -> bool:
+    """Whether *path* is a file of the canon folder *canon_root* that this lint reads and checks against its schema.
+
+    The lint owns those files: a walk of the spec folder by the file validator leaves them to it, so a fault in one is
+    one finding, the lint's, which also skips the checks that read the canon.
+    """
+    inside = (relative_inside(canon_root, path) or "..").split("/")
+    return inside in ([CANON_MANIFEST_FILE], [CANON_ALIASES_FILE]) or (
+        len(inside) == 2 and inside[0] == CANON_KINDS_DIR and inside[1].endswith(".json")
+    )
+
+
+def _name_base(root: Path, canon_root: Path, name_root: str | None) -> Path:
+    """The folder the files of *canon_root* are named from: *name_root* when the canon folder lies inside it (both read
+    through symlinks), else *root*."""
+    if name_root is not None and relative_inside(name_root, canon_root) is not None:
+        return Path(name_root)
+    return root
 
 
 def _schema_uri_registered(schema_registry: SchemaRegistry, schema_uri: str) -> bool:

@@ -1,0 +1,217 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "vc:ext-02-reset-mail",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "vc:core:step-base"
+    }
+  ],
+  "unevaluatedProperties": false,
+  "required": [
+    "channels",
+    "templates",
+    "content_checks"
+  ],
+  "properties": {
+    "channels": {
+      "type": "array",
+      "x-node": {
+        "kind": "mail-channel",
+        "role": "context",
+        "id": "channel_id",
+        "contract": [
+          "name",
+          "sender_address",
+          "retry_limit"
+        ]
+      },
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "channel_id",
+          "name",
+          "sender_address",
+          "retry_limit",
+          "derives_from",
+          "relies_on"
+        ],
+        "properties": {
+          "channel_id": {
+            "$ref": "vc:core:atoms#kebabId"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sender_address": {
+            "type": "string",
+            "minLength": 3
+          },
+          "retry_limit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lifecycle": {
+            "$ref": "vc:core:graph#lifecycle"
+          },
+          "aliases": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "vc:core:atoms#kebabId"
+            }
+          },
+          "derives_from": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "vc:core:atoms#kebabId"
+            },
+            "x-link": {
+              "kinds": [
+                "seed"
+              ],
+              "required": true
+            }
+          },
+          "relies_on": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "vc:core:atoms#kebabId"
+            },
+            "x-link": {
+              "kinds": [
+                "third-party"
+              ],
+              "required": true
+            }
+          },
+          "delivery_rules": {
+            "type": "array",
+            "x-node": {
+              "kind": "delivery-rule",
+              "role": "obligation-system",
+              "id": "rule_id",
+              "contract": [
+                "statement",
+                "scope",
+                "scope_reason"
+              ]
+            },
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "rule_id",
+                "statement",
+                "derives_from",
+                "token_policy"
+              ],
+              "allOf": [
+                {
+                  "$ref": "vc:core:graph#scopeReasonRule"
+                }
+              ],
+              "properties": {
+                "rule_id": {
+                  "$ref": "vc:core:atoms#kebabId"
+                },
+                "statement": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "lifecycle": {
+                  "$ref": "vc:core:graph#lifecycle"
+                },
+                "scope": {
+                  "$ref": "vc:core:graph#scope"
+                },
+                "scope_reason": {
+                  "$ref": "vc:core:graph#scopeReason"
+                },
+                "aliases": {
+                  "type": "array",
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  }
+                },
+                "derives_from": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  },
+                  "x-link": {
+                    "kinds": [
+                      "fr"
+                    ],
+                    "required": true
+                  }
+                },
+                "token_policy": {
+                  "$ref": "vc:core:atoms#kebabId",
+                  "description": "The id of the token policy whose tokens the mail carries. A plain field, not a link: no verb's meaning states a mail's use of a token policy of another extension, and the closed set of verbs is enough (design 4.3); as data it gets no lock entry and no check of the id."
+                },
+                "verified_by": {
+                  "type": "array",
+                  "minItems": 1,
+                  "uniqueItems": true,
+                  "items": {
+                    "$ref": "vc:core:atoms#kebabId"
+                  },
+                  "x-link": {
+                    "kinds": [
+                      "fixture",
+                      "job"
+                    ],
+                    "required": false
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "templates": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "subject"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      }
+    },
+    "content_checks": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "ambiguities": {
+      "$ref": "vc:core:collections#ambiguityList"
+    }
+  }
+}

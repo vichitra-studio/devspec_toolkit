@@ -1,0 +1,7 @@
+{
+  "id": "amb-mail-retry-budget",
+  "description": "Does a retried send count against the 60 second delivery target, or does the clock restart at each attempt?",
+  "about": [
+    "nfr-latency-reset-email"
+  ]
+}
