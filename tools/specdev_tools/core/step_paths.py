@@ -38,6 +38,28 @@ _NOT_A_SPEC_ROOT = frozenset({PLAN_DIR_NAME})
 _UNKNOWN_STEP = "unknown"
 
 
+def spec_folder_of(path: str) -> str:
+    """The spec folder of the file *path*, read from its path alone, for a command handed one file and no spec folder
+    (``validate <file>`` without ``--spec-root``); ``host_root_of`` then gives the host that holds it (RR5 #6).
+
+    The file's folder, or the folder above it when it is one of the folders a spec folder keeps its other files in
+    (``common``, ``canon``, ``impl_context``, ``extensions``, ``extras``); a folder inside ``canon`` or ``extras``
+    (``canon/kinds``, ``extras/verification``) is stepped past first, unless the file is named like a step file.  So
+    ``spec/04_fr_list.json``, ``spec/common/seed_manifest.json`` and ``spec/extras/verification/x.json`` all give
+    ``spec``.  One level each, never a walk to the top: ``<x>/extensions/y.json`` gives ``<x>`` whatever ``<x>`` is
+    called, which is how ``host_schemas.spec_root_of`` reads an extension file.
+    """
+    from .host_schemas import PROJECT_CANON_DIR_NAME  # host_schemas imports this module
+
+    holders = {PROJECT_CANON_DIR_NAME, "extras"}
+    subfolders = holders | {"common", PLAN_DIR_NAME, EXTENSIONS_DIR_NAME}
+    folder, name = os.path.split(os.path.abspath(path))
+    if os.path.basename(folder) not in subfolders and os.path.basename(os.path.dirname(folder)) in holders \
+            and not STEP_JSON_RE.match(name):
+        folder = os.path.dirname(folder)
+    return os.path.dirname(folder) if os.path.basename(folder) in subfolders else folder
+
+
 def same_folder(one: str, other: str) -> bool:
     """Whether *one* and *other* are the same folder on disk, however each is typed (through a link, in another case
     where the file system ignores case).  A folder that is not on disk (that of a deleted file) is compared by its

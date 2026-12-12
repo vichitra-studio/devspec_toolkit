@@ -3445,10 +3445,15 @@ changes:
       10.2.2.1), so an x-node, an x-link or the items of a node that stand
       only under one of them are refused with one line that names the
       keyword. A link under not, read earlier in this release, is no longer
-      read. The lint reads an extension schema as the walk of the kinds does,
-      from the top of the file: a definition is reached only through a $ref,
-      and an x-link on a definition that a link field refers to is that
-      field's link, as if written inline. An x-node or x-link that no schema
+      read. The lint checks what the walk of the kinds visits, from the top of
+      each file: a definition is reached only through a $ref, and a field is
+      its property schema plus everything it applies in place ($ref and the
+      keywords above, to any depth and across files), so an x-link (or the
+      x-node of a collection) anywhere in it is that field's, as if written
+      inline (the properties of an item, its id and lifecycle among them,
+      are read the same way), one per field: two are refused with one line naming both
+      places, and an x-link on the items of a field with one line that says
+      to move it up to the field. An x-node or x-link that no schema
       reaches is refused with one line ("... is reached from no item: ..."),
       with no other line for what it holds.
     breaking: false

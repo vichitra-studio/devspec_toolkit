@@ -144,3 +144,32 @@ def test_a_toolkit_file_outside_the_spec_folder_is_named_from_the_git_root(
     monkeypatch.chdir(host)
     _code, out, err = run_split(capsys, "validate", "spec/04_fr_list.json", "--repo-root", "devspec_toolkit", "--git-root", ".")
     assert [line for line in (out + err).splitlines() if bare.search(line)] == [], out + err
+
+
+@pytest.mark.parametrize("argv", [
+    ("canonical-lint", "canon", "--repo-root", "devspec_toolkit", "--spec-root", "spec"),
+    ("validate", "spec/common/seed_manifest.json", "--repo-root", "devspec_toolkit"),
+    ("validate", "spec/impl_context/ms_account_recovery_plan.json", "--repo-root", "devspec_toolkit"),
+    ("validate", "spec/extras/trace.lock.json", "--repo-root", "devspec_toolkit"),
+    ("validate", "spec/extras/verification/ver-password-reset-expired-token.json", "--repo-root", "devspec_toolkit"),
+    ("validate", "spec/canon/kinds/x.json", "--repo-root", "devspec_toolkit"),
+    ("validate", "spec/04_fr_list.json", "--repo-root", "devspec_toolkit"),
+], ids=["canonical-lint", "validate common", "validate impl_context", "validate extras", "validate extras record",
+        "validate canon kind", "validate step file"])
+def test_without_the_git_root_a_toolkit_canon_file_is_named_from_the_host(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, argv: tuple[str, ...]
+) -> None:
+    """RR5 #6: with no ``--git-root`` the host is the folder that holds the spec folder (``host_root_of``), found by
+    walking up from a file in a subfolder of the spec folder; the toolkit's canon of a submodule host is then still
+    ``devspec_toolkit/canon/manifest.json``, never the bare name of the project's canon file."""
+    host = _submodule_host(tmp_path / "h")
+    _edit("canon/manifest.json", lambda document: document.update(bogus_key=1))(host / "devspec_toolkit")
+    (host / "spec" / "canon" / "kinds").mkdir(parents=True, exist_ok=True)
+    (host / "spec" / "canon" / "kinds" / "x.json").write_text(
+        json.dumps({"$schema": "vc:canon:kind", "registry_version": "1.0.0", "kind": "x", "entries": []}), encoding="utf-8"
+    )
+    monkeypatch.chdir(host)
+    _code, out, err = run_split(capsys, *argv)
+    lines = (out + err).splitlines()
+    assert any("devspec_toolkit/canon/manifest.json" in line for line in lines), out + err
+    assert [line for line in lines if re.search(r"(?<![\w/.-])canon/manifest\.json", line)] == [], out + err

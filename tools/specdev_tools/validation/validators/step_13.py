@@ -209,24 +209,28 @@ def data_file_errors(toolkit_root: str, spec_root: str, name: str) -> list[SpecE
         return []
     if extension_id not in declared:
         return stamp_file_owner([_undeclared_file_error(name)], EXTENSION_STEP)
-    return refused_schema_errors(toolkit_root, spec_root, name) or _not_checked_errors(toolkit_root, spec_root)
+    return refused_schema_errors(toolkit_root, spec_root, name)
 
 
-def _not_checked_errors(toolkit_root: str, spec_root: str) -> list[SpecError]:
-    """The E520 of the folder when the walk of its kinds was not checked in this call (``HostKindsNotChecked``); nothing otherwise.
+def stack_short_errors(toolkit_root: str, spec_root: str, name: str) -> list[SpecError]:
+    """What a walk of the folder says of the data file *name* of ``<spec_root>/extensions`` when its validation ran out of stack in this call (a RecursionError), owned by step 13.
 
-    Its words say that in this call the data files are not checked either, so a data file of the folder is not
-    validated then: its validation needs the stack the walk lacked, and would end in an E521 RecursionError.  The walk
-    is the one place that knows (``graph.host_kinds.require_host_kinds``; a result it remembers is not walked again).
-    A refusal of the kinds is the graph's finding; the data file is still checked by its schema.
+    The file was not checked, and nothing in it was found wrong.  When the walk of the kinds cannot be done in this
+    call either (``HostKindsNotChecked``), that is the one finding, in the graph's words (the graph is not built, and
+    the gate counts one).  Otherwise the kinds are known (a walk that ended is remembered) and the graph is built, so
+    the finding is the data file's own.  Never remembered: a later call with stack enough validates the file.
     """
     try:
         require_host_kinds(toolkit_root, spec_root)
     except HostKindsNotChecked as not_checked:
         return [not_checked.error]
     except HostKindsRefused:
-        return []
-    return []
+        pass  # a refusal of the kinds is the graph's finding; this file's is its own
+    message = (
+        f"Extension data file {_place_of(name)} was not checked in this call: checking it against its schema needs more "
+        "of the stack than this call has left. Nothing in it was found wrong"
+    )
+    return stamp_file_owner([make_error("E520", message, _place_of(name), file=_place_of(name))], EXTENSION_STEP)
 
 
 def refused_schema_errors(toolkit_root: str, spec_root: str, name: str) -> list[SpecError]:

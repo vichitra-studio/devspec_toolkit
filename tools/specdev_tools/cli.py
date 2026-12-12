@@ -914,6 +914,9 @@ def main():
         git_root = os.path.abspath(args.git_root) if getattr(args, "git_root", None) else None
         spec_root = os.path.abspath(args.spec_root) if getattr(args, "spec_root", None) else None
         project_canon_dir = _discover_project_canon_dir(git_root=git_root, spec_root=spec_root)
+        # the host names a toolkit canon file inside it: --git-root, else the folder that holds the spec folder (RR5 #6)
+        from .graph.gitview import host_root_of
+        name_root = host_root_of(spec_root, git_root) if (spec_root or git_root) else None
         if project_canon_dir:
             from .canonical.lint import lint_canon_dirs
             errs = lint_canon_dirs(
@@ -921,7 +924,7 @@ def main():
                 canon_dir=args.canon_dir,
                 project_canon_dir=project_canon_dir,
                 require_manifest_schema_registration=True,
-                name_root=git_root,
+                name_root=name_root,
             )
         else:
             from .canonical.lint import lint_canon_dir
@@ -929,7 +932,7 @@ def main():
                 repo_root,
                 canon_dir=args.canon_dir,
                 require_manifest_schema_registration=True,
-                name_root=git_root,
+                name_root=name_root,
             )
         if getattr(args, "json_output", False):
             _json_exit(errs, "canonical-lint")

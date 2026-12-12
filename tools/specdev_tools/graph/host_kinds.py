@@ -227,7 +227,11 @@ def _item_issues(decls: AnnotationDecls, uris: Iterable[str], reader: SchemaRead
     """The lines for a host ``x-node`` whose item does not bear out its ``contract`` or its ``id``.
 
     What ``tests/unit/schema/test_graph_annotations_real.py`` asserts of the toolkit's own schemas, and that the id is required.
-    A kind whose shape the lint already refuses (no item schema) adds nothing here.
+    The item is read where the collection has it, through the one reader (``SchemaReader.item_schemas`` of the field the
+    walk saw, ``NodeDecl.collection``): inline, or beside the ``x-node`` in place (``then``, ``dependentSchemas``, a
+    definition its ``$ref`` names); its properties and ``required`` are those of all its schemas, and a field is a link
+    when its ``x-link`` stands on it or on what it applies in place.  A kind whose shape the lint already refuses (no
+    item schema) adds nothing here.
     """
     wanted = set(uris)
     issues: list[str] = []
@@ -235,12 +239,18 @@ def _item_issues(decls: AnnotationDecls, uris: Iterable[str], reader: SchemaRead
         if node.uri not in wanted or not isinstance(node.value, dict):
             continue
         keyed = bool(node.value.get("map_keyed"))
-        item, item_uri = reader.get(node.container, node.uri, "additionalProperties" if keyed else "items")
-        if not isinstance(item, dict):
+        collection, base = node.collection if node.collection is not None else (node.container, node.uri)
+        items = reader.item_schemas(collection, base, keyed)  # the item is all of them (2020-12 §10.2.1.1, §10.3.1.2)
+        if not items:
             continue
         where, kind, id_name = f"{node.schema_file} {node.path}", node.value.get("kind"), node.value.get("id")
-        properties = reader.properties(item, item_uri)
-        links = {name for name, (sub, sub_uri) in properties.items() if reader.get(sub, sub_uri, "x-link")[0] is not None}
+        properties: dict[str, tuple[Any, str]] = {}
+        required: set[str] = set()
+        for item, item_uri in items:
+            for name, found in reader.properties(item, item_uri).items():
+                properties.setdefault(name, found)
+            required |= _required_of(reader, item, item_uri)
+        links = {name for name, (sub, sub_uri) in properties.items() if any("x-link" in schema for schema, _ in reader.in_place(sub, sub_uri))}
         for entry in str_items(node.value.get("contract")):
             if entry not in properties:
                 issues.append(f"{where}: the contract of the extension kind '{kind}' names '{entry}', which is no property of its item; an edit of a node is seen through its contract fields")
@@ -248,7 +258,7 @@ def _item_issues(decls: AnnotationDecls, uris: Iterable[str], reader: SchemaRead
                 issues.append(f"{where}: the contract of the extension kind '{kind}' names its id property '{entry}'; the id is not part of the text of a node")
             elif entry in links:
                 issues.append(f"{where}: the contract of the extension kind '{kind}' names the link field '{entry}'; a link is accepted on its own and is not part of the text of a node")
-        if not keyed and isinstance(id_name, str) and id_name in properties and id_name not in _required_of(reader, item, item_uri):
+        if not keyed and isinstance(id_name, str) and id_name in properties and id_name not in required:
             issues.append(
                 f"{where}: the id property '{id_name}' of the extension kind '{kind}' is not in `required` of its item; "
                 f"an item with no '{id_name}' would be no node and no check would say so: add it to `required`"

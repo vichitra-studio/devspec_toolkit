@@ -37,7 +37,7 @@ from referencing.jsonschema import DRAFT202012
 if TYPE_CHECKING:
     from referencing._core import Resolved
 
-from .step_paths import EXTENSION_FILE_SUFFIX, EXTENSIONS_DIR_NAME, is_extension_file, same_folder
+from .step_paths import EXTENSION_FILE_SUFFIX, EXTENSIONS_DIR_NAME, is_extension_file, same_folder, spec_folder_of
 
 SCHEMA_SUFFIX = ".schema.json"
 DATA_SUFFIX = EXTENSION_FILE_SUFFIX
@@ -88,8 +88,7 @@ def spec_root_of(path: str) -> str | None:
     For a caller that holds only the path of a file (``specdev json schema <file>``, a file validated alone): the schema
     of an extension file lies beside it.  The limits of that reading: ``step_paths.is_extension_file``.
     """
-    path = os.path.abspath(path)
-    return os.path.dirname(os.path.dirname(path)) if is_extension_file(path) else None
+    return spec_folder_of(path) if is_extension_file(path) else None
 
 
 def spec_root_for(path: str, known: str | None = None) -> str | None:
@@ -398,8 +397,8 @@ the meta-schema check), ends in RecursionError from 117 levels; ``properties`` f
 still reads at 300.  At 100 the read holds for a caller up to about 190 frames deep.  A deeper caller gets a refusal
 that names that cause, not a raised error, from the two readers that guard it: the meta-schema check here
 (``NO_STACK_LEFT``) and the walk of the kinds (``graph.host_kinds._walked``, which holds the graph's walk too).  In a
-walk of the folder a data file is not validated while either says so (``step_13.data_file_errors``).  The other
-readers (the validation of a data file asked about alone, ``json schema``) do not guard it.  100 holds 40 levels of
+walk of the folder the validation of a data file that runs out of stack is one E520 too (``step_13.stack_short_errors``).
+The other readers (the validation of a data file asked about alone, ``json schema``) do not guard it.  100 holds 40 levels of
 ``allOf`` at an item (two levels of the file each)."""
 MAX_HOPS = 100
 """The ``$ref`` hops through distinct schemas a chain of an extension schema may have (``_ref_chain`` says what it counts):

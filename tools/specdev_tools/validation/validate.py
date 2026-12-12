@@ -68,9 +68,9 @@ from .validators import (
 )
 
 
-from ..core.step_paths import EXTENSION_STEP, get_step_from_path, is_extension_file, refine_impl_context_substep
+from ..core.step_paths import EXTENSION_STEP, get_step_from_path, is_extension_file, refine_impl_context_substep, spec_folder_of
 from .validators.step_13 import (
-    data_file_errors, folder_errors_of_a_walk, has_no_schema_file, is_left_at_the_old_place, schema_file_errors,
+    data_file_errors, folder_errors_of_a_walk, has_no_schema_file, is_left_at_the_old_place, schema_file_errors, stack_short_errors,
 )
 from .validators.step_16 import is_legacy_closed_plan
 
@@ -185,6 +185,8 @@ def validate_file(
         except SchemaReferencingError as e:
             return [make_error("E520", f"{named}: schema_reference_resolution_failed {str(e.original)}")]
         except SchemaRuntimeError as e:
+            if isinstance(e.original, RecursionError) and schema_spec_root is not None and is_file_of_the_folder(path, known_root):
+                return stack_short_errors(repo_root, host_root, os.path.basename(path))  # this call's stack, not the file
             return [make_error("E521", f"{named}: schema_validation_runtime_error {type(e.original).__name__}: {str(e.original)}")]
 
         # Sort by path tuple for deterministic ordering (mirrors the original
@@ -243,7 +245,7 @@ def validate_file(
                 require_manifest_schema_registration=True,
                 project_canon_dir=project_canon_dir,
                 spec_root=host_root,
-                name_root=host_root_of(host_root or os.path.dirname(path), git_root),
+                name_root=host_root_of(host_root or spec_folder_of(path), git_root),
             )
             if canonical_errors:
                 enhanced_errors.extend(canonical_errors)

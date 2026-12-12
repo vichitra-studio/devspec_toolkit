@@ -311,25 +311,31 @@ def test_a_chain_of_refs_one_hop_past_the_limit_is_one_finding_on_the_schema_fil
 NOT_CHECKED = "the extension schemas of the spec folder (extensions/*.schema.json) were not checked in this call"
 
 
+RELIES_ON_LINK: dict[str, Any] = {
+    "type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["third-party"], "required": False},
+}
+"""An optional link of the table item that the example declares nowhere: a schema reached in place of the item may
+declare it, so the walk of the kinds follows the way there (it skips what holds no annotation, DEVSPEC-365)."""
+
+
 def _ring_entered_twice(levels: int) -> Change:
     """The reviewer's ring1, extended: a ring ``r0..r98`` (each links to the next under *levels* of ``properties``),
     entered from the table item at ``r0`` and from the datastore item through ``p0..p97`` at ``r98``.  The chain counts
     99 hops (a schema already on it ends it); the walk of the kinds goes around it, *levels* deeper a hop.
 
-    ``r0`` is in place of the table item, so it may declare a link of the table: an optional ``derives_from``, the
-    item's own field.  Every schema of the ring reaches it, so the graph's walk does not skip the ring as one that holds
-    no annotation (DEVSPEC-365), and the file is right: a walk with stack enough finds nothing in it.
+    ``r0`` is in place of the table item, so it may declare a field of the table: an optional link ``relies_on``
+    (``RELIES_ON_LINK``), which the item declares nowhere else (one declaration a field).  Every schema of the ring
+    reaches it, so the graph's walk does not skip the ring as one that holds no annotation (DEVSPEC-365), and the file
+    is right: a walk with stack enough finds nothing in it.
     """
     def change(schema: dict[str, Any]) -> None:
         item = tables(schema)["items"]
-        declared = {**item["properties"]["derives_from"], "x-link": {**item["properties"]["derives_from"]["x-link"], "required": False}}
-        declared.pop("minItems", None)
         defs = schema.setdefault("$defs", {})
         for index in range(99):
             link: Any = {"$ref": f"#/$defs/r{(index + 1) % 99}"}
             for level in range(levels):
                 link = {"type": "object", "properties": {f"l{level}": link}}
-            defs[f"r{index}"] = {"type": "object", "properties": {"n": link, **({"derives_from": declared} if index == 0 else {})}}
+            defs[f"r{index}"] = {"type": "object", "properties": {"n": link, **({"relies_on": RELIES_ON_LINK} if index == 0 else {})}}
         for index in range(98):
             defs[f"p{index}"] = {"allOf": [{"$ref": f"#/$defs/p{index + 1}" if index < 97 else "#/$defs/r98"}]}
         item.setdefault("allOf", []).append({"$ref": "#/$defs/r0"})
@@ -402,11 +408,20 @@ def _plain_ref_chain(hops: int) -> Change:
     return change
 
 
+def _ref_chain_to_a_link(hops: int) -> Change:
+    """``_plain_ref_chain`` whose last schema declares ``relies_on`` (``RELIES_ON_LINK``) of the table item: the walk of
+    the kinds follows all *hops* to it."""
+    def change(schema: dict[str, Any]) -> None:
+        _plain_ref_chain(hops)(schema)
+        schema["$defs"][f"d{hops - 1}"] = {"type": "object", "properties": {"relies_on": RELIES_ON_LINK}}
+    return change
+
+
 def test_the_data_file_of_a_folder_not_checked_in_this_call_is_not_validated_in_it(host: Path) -> None:
     """RR4 #8: with 350 frames, the walk of the kinds of a 100-hop file is not checked in this call, and its data file is
     not validated in it either, as the words say ("in this call its data file ... is not checked"): the one E520 of the
     folder, no E521 RecursionError of the data file, in ``spec-check`` (one line), the step gate and ``validate-all``."""
-    edit(_schema(host), _plain_ref_chain(MAX_HOPS))
+    edit(_schema(host), _ref_chain_to_a_link(MAX_HOPS))
     with _a_command_s_stack(350):
         findings = _all_findings(host)
         plain = specdev(host, "spec-check", str(host / "spec"))
@@ -416,3 +431,26 @@ def test_the_data_file_of_a_folder_not_checked_in_this_call_is_not_validated_in_
     assert "E521" not in plain.text and sum(NOT_CHECKED in line for line in plain.text.splitlines()) == 1, plain.text
     assert [(finding["code"], finding["message"][: len(NOT_CHECKED)]) for finding in gate if finding["code"] in ("E520", "E521")] == [("E520", NOT_CHECKED)], gate
     assert "E521" not in alone.text and NOT_CHECKED in alone.text, alone.text  # validate-all, which builds no graph, says it too
+
+
+DATA_NOT_CHECKED = (
+    f"Extension data file {DATA_PLACE} was not checked in this call: checking it against its schema needs more of the "
+    "stack than this call has left. Nothing in it was found wrong"
+)
+
+
+def test_a_deeper_call_after_a_plain_one_in_one_process_is_never_an_e521(host: Path) -> None:
+    """RR5 #5, the reviewer's one-process sweep: a plain call walks the kinds of the 100-hop file and the walk is
+    remembered, so deeper calls build the graph and validate the data file with less stack.  Expected at each budget:
+    no E521; the data file, when its validation runs out, is the one E520 that says it was not checked in this call
+    (the graph is built, so the folder's words, "the graph of this spec is not built", would be false); some budget
+    of the sweep reaches that case; a plain call at the end finds nothing."""
+    edit(_schema(host), _plain_ref_chain(MAX_HOPS))
+    seen: list[list[tuple[str, str]]] = []
+    for frames in (COMMAND_FRAMES, 600, 500, 400, 350, 300, 250, COMMAND_FRAMES):
+        with _a_command_s_stack(frames):
+            said = sorted({(finding["code"], finding["message"]) for finding in _all_findings(host) if finding["code"] in ("E520", "E521")})
+        assert said in ([], [("E520", DATA_NOT_CHECKED)]), (frames, said)
+        seen.append(said)
+    assert [("E520", DATA_NOT_CHECKED)] in seen, seen
+    assert seen[-1] == [], seen  # never remembered: the last call, with a command's stack, validates the file

@@ -582,6 +582,22 @@ def _ref_chain(hops: int) -> Change:
     return change
 
 
+RELIES_ON_LINK: dict[str, Any] = {
+    "type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["third-party"], "required": False},
+}
+"""An optional link of the item, for a schema at the end of a chain: the walk of the kinds follows a chain only to an
+annotation (it skips what holds none, DEVSPEC-365)."""
+
+
+def _ref_chain_to_a_link(hops: int) -> Change:
+    """``_ref_chain`` whose last schema declares a link of the table item (``relies_on``), so the walk of the kinds
+    follows all *hops*."""
+    def change(schema: dict[str, Any]) -> None:
+        _ref_chain(hops)(schema)
+        schema["$defs"][f"d{hops - 1}"] = {"type": "object", "properties": {"relies_on": RELIES_ON_LINK}}
+    return change
+
+
 @pytest.mark.parametrize("hops", [40, MAX_HOPS])
 def test_a_chain_of_refs_within_the_hop_limit_is_accepted(tmp_path: Path, hops: int) -> None:
     found = _found(_spec(tmp_path / "spec", _ref_chain(hops)))
@@ -667,7 +683,7 @@ def test_a_caller_deep_in_the_stack_gets_the_refusal_of_the_kind_walk_not_a_rais
     from specdev_tools.graph import host_kinds
     from specdev_tools.graph.kinds import KindRegistryError
 
-    spec = _spec(tmp_path / "spec", _ref_chain(MAX_HOPS))
+    spec = _spec(tmp_path / "spec", _ref_chain_to_a_link(MAX_HOPS))
     with pytest.raises(KindRegistryError) as refused:
         _with_frames_left(300, lambda: host_kinds.load_kind_registry(str(ROOT), str(spec)))
     error = refused.value.error
@@ -688,7 +704,7 @@ def _ninety_nots(schema: dict[str, Any]) -> None:
     schema.setdefault("$defs", {}).update(deep=deep)
 
 
-@pytest.mark.parametrize("change", [_ninety_nots, _ref_chain(MAX_HOPS)], ids=["folder check", "kind walk"])
+@pytest.mark.parametrize("change", [_ninety_nots, _ref_chain_to_a_link(MAX_HOPS)], ids=["folder check", "kind walk"])
 def test_an_old_tree_a_deep_caller_could_not_check_is_said_not_checked_not_refused(tmp_path: Path, change: Change) -> None:
     """RR3 final #10, for a reader of an old tree: the E708 says the tree was not checked in this call and why, never
     that the graph refuses its schemas (the folder check's ``NO_STACK_LEFT`` and the kind walk's alike)."""

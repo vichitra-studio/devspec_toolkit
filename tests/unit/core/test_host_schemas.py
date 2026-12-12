@@ -108,6 +108,8 @@ def test_the_spec_root_of_an_extension_file_is_the_folder_above_extensions(tmp_p
     assert spec_root_of(str(tmp_path / "spec" / "extensions" / DATA_NAME)) == str(tmp_path / "spec")
     assert spec_root_of(str(tmp_path / "spec" / "04_fr_list.json")) is None
     assert spec_root_of(str(tmp_path / "spec" / "impl_context" / "ms_a_plan.json")) is None
+    for name in ("common", "extras", "canon", "extensions"):  # a spec folder named like one of its subfolders
+        assert spec_root_of(str(tmp_path / name / "extensions" / DATA_NAME)) == str(tmp_path / name)
 
 
 # --- discovery and the URI rule -------------------------------------------------------------------------------------

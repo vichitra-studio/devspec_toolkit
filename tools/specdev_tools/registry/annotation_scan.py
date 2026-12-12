@@ -6,8 +6,8 @@ schema file get".  A *host* is a step schema file (``schema/NN_*.schema.json``),
 registered schema whose own file declares an ``x-node`` with ``files`` (a *record host*; see
 ``AnnotationScan.record_hosts``).  Starting at
 the host root the scan walks ``properties``, ``items`` (array) and ``additionalProperties``
-(map), follows ``$ref`` and the ``allOf`` / ``anyOf`` / ``oneOf`` / ``if`` / ``then`` /
-``else`` branches, and records a node wherever a schema object carries ``x-node``.
+(map), follows ``$ref`` and the keywords that describe the value (``DESCRIBING``: ``allOf`` / ``anyOf`` /
+``oneOf`` / ``then`` / ``else`` / ``dependentSchemas``), and records a node wherever a schema object carries ``x-node``.
 
 Path grammar of the entries it emits (see ``schema/entry_key_registry.schema.json``):
 ``.name`` descends an object property, ``[]`` follows an array property, ``{}`` follows a map
@@ -27,11 +27,15 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from specdev_tools.core.constants import SEED_MANIFEST_FILE
-from specdev_tools.core.host_schemas import DESCRIBING, in_place
+from specdev_tools.core.host_schemas import NOT_DESCRIBING, in_place
 from specdev_tools.registry.annotations import (
+    ITEM_KEYWORDS,
     AnnotationDecls,
+    Field,
     SchemaReader,
     SchemaRefs,
+    Sightings,
+    Under,
     collect_annotations,
 )
 
@@ -199,29 +203,38 @@ class HostWalk:
     """Walk one host schema and return its top-level ``ScanNode`` list.
 
     The generator walks the step schemas of the toolkit with it; ``graph.host_kinds`` walks the extension schemas of a
-    spec folder with it, so the entries of an extension are the ones the generator would write for the same schema.
+    spec folder with it, so the entries of an extension are the ones the generator would write for the same schema; the
+    lint checks what it visits (``Sightings``, given as *sightings*), so the lint and the kinds are read by one walk.
+
+    A field is its property schema plus everything that applies to it in place: ``$ref`` and ``DESCRIBING``, to any
+    depth and across files (2020-12 §8.2.3.1, §10.2.1).  Its name, and the schema it starts at (``Field``), carry through
+    them, and reset at ``properties``, at ``ITEM_KEYWORDS`` and at the top of a file, which describe another instance.
+    So an ``x-link`` anywhere in that closure is the field's link, and the items of an ``x-node`` are those of the whole
+    collection (``SchemaReader.item_schemas`` of its field).  ``not`` and ``if`` describe no value: the walk enters them
+    only for the lint, and records nothing below them (RR3 #1).
 
     A schema may refer to itself (a host's tree of groups).  A schema node that is reached again while it is being
     walked for the same kind is not entered a second time, so a cycle that carries no ``x-node`` adds nothing.  An
     ``x-node`` reached again from inside its own items is a kind nested in itself, which a tree of entries cannot hold:
     it is not entered either and its value is kept in ``nested_in_itself`` for the caller to refuse.
 
-    A schema node is walked once for each place it is reached at (its scope, its path and the property it is): what a
-    walk adds (an entry, a link) depends on those alone, so a definition that many paths reach through ``$ref`` (a chain
-    of diamonds) is walked once there, not once per path (DEVSPEC-365).  A schema node from which no ``x-node`` and no
+    A schema node is walked once for each place it is reached at (its scope, its path, the field it is in): what a walk
+    adds (an entry, a link) depends on those alone, so a definition that many paths reach through ``$ref`` (a chain of
+    diamonds) is walked once there, not once per path (DEVSPEC-365).  A schema node from which no ``x-node`` and no
     ``x-link`` can be reached adds nothing, so it is not entered at all (``_dead``, found once per run without
     recursion): a chain of ``properties`` diamonds with nothing below costs time linear in its length, and one with an
     annotation below is walked once per path, as each path is an entry of its own (RR4 #5).
     """
 
-    def __init__(self, refs: SchemaRefs, reader: SchemaReader):
+    def __init__(self, refs: SchemaRefs, reader: SchemaReader, sightings: Sightings | None = None):
         self.refs = refs
         self.sch = reader
+        self.sightings = sightings
         self.top: list[ScanNode] = []
         self.nested_in_itself: list[dict] = []
         self._seen: set[tuple[int, int, str]] = set()
         self._active: set[tuple[int, int]] = set()
-        self._walked: set[tuple[int, int, str, str | None, str]] = set()
+        self._walked: set[tuple[int, int, str, str | None, str, int, Under | None]] = set()
         self._recording: list[int] = []
         self._dead: set[int] = set()
 
@@ -229,23 +242,32 @@ class HostWalk:
         doc = self.refs.store.get(uri)
         if isinstance(doc, dict):
             self._dead = self._without_annotation(doc, uri)
-            self._visit(doc, uri, "", None, None)
+            self._visit(doc, uri, "", None, None, (doc, uri))
         return self.top
 
-    def _below(self, node: dict, uri: str) -> list[tuple[Any, str]]:
-        """The schemas ``_visit_inner`` may enter from *node*, each with the base URI it is read against."""
-        found: list[tuple[Any, str]] = []
+    def _edges(self, node: dict, uri: str) -> list[tuple[str, str | None, Any, str]]:
+        """Each schema the walk may enter from *node*, in the order it enters them: (the keyword, the property name or
+        the JSON pointer below *node* or ``None``, the schema, the base URI it is read against).
+
+        ``$ref`` (its target), each keyword of ``IN_PLACE``, ``properties`` and ``ITEM_KEYWORDS``: the one list of the
+        walk's edges, for the walk and for the pruning (``_below``) alike (RR5 #7).
+        """
+        found: list[tuple[str, str | None, Any, str]] = []
         ref = node.get("$ref")
         if isinstance(ref, str):
-            hit = self.refs.resolve(ref, uri, node)
+            hit = self.refs.resolve(ref, uri, node)  # the holder gives the base its nested "$id" sets
             if hit is not None:
-                found.append((hit[0], hit[1]))
-        found.extend((branch, uri) for keyword, _pointer, branch in in_place(node) if keyword in DESCRIBING)
+                found.append(("$ref", None, hit[0], hit[1]))
+        found.extend((keyword, pointer, branch, uri) for keyword, pointer, branch in in_place(node))
         props = node.get("properties")
         if isinstance(props, dict):
-            found.extend((sub, uri) for sub in props.values())
-        found.extend((node[key], uri) for key in ("items", "additionalProperties") if isinstance(node.get(key), dict))
+            found.extend(("properties", name, sub, uri) for name, sub in props.items())
+        found.extend((key, None, node[key], uri) for key in ITEM_KEYWORDS if isinstance(node.get(key), dict))
         return found
+
+    def _below(self, node: dict, uri: str) -> list[tuple[Any, str]]:
+        """The schemas the walk may enter from *node* (``_edges``; ``not`` and ``if`` only for the lint), each with its base URI."""
+        return [(sub, base) for keyword, _label, sub, base in self._edges(node, uri) if keyword not in NOT_DESCRIBING or self.sightings is not None]
 
     def _without_annotation(self, root: dict, uri: str) -> set[int]:
         """The ids of the schema nodes reachable from *root* from which no ``x-node`` or ``x-link`` can be reached.
@@ -283,17 +305,19 @@ class HostWalk:
         rel: str,
         scope: ScanNode | None,
         fname: str | None,
+        field: Field,
+        under: Under | None = None,
     ) -> None:
         if not isinstance(node, dict) or id(node) in self._dead:
             return
-        place = (id(node), id(scope), rel, fname, uri)
+        place = (id(node), id(scope), rel, fname, uri, id(field[0]), under)
         guard = (id(node), id(scope))  # not the path: it grows on each turn of a cycle
         if place in self._walked or guard in self._active:
             return
         self._walked.add(place)
         self._active.add(guard)
         try:
-            self._visit_inner(node, uri, rel, scope, fname)
+            self._visit_inner(node, uri, rel, scope, fname, field, under)
         finally:
             self._active.discard(guard)
 
@@ -304,33 +328,39 @@ class HostWalk:
         rel: str,
         scope: ScanNode | None,
         fname: str | None,
+        field: Field,
+        under: Under | None,
     ) -> None:
-        if scope is not None and fname is not None and "x-link" in node:
-            self._add_link(scope, fname, node["x-link"])
+        """Visit *node*, in the field *fname* (which starts at *field*) of the item of *scope*; *under* is the ``not`` or
+        ``if`` the walk went through (only for the lint: nothing below it is an entry or a link)."""
+        if "x-link" in node:
+            if self.sightings is not None:
+                self.sightings.link(node, scope, fname, rel, field, under)
+            if under is None and scope is not None and fname is not None:
+                self._add_link(scope, fname, node["x-link"])
 
         xn = node.get("x-node")
-        if isinstance(xn, dict) and isinstance(xn.get("kind"), str) and self._valid(xn):
-            self._record(node, uri, rel, scope, xn)
+        if xn is not None and self.sightings is not None:
+            self.sightings.node(node, scope, rel, field, under)
+        if under is None and isinstance(xn, dict) and isinstance(xn.get("kind"), str) and self._valid(xn):
+            self._record(node, uri, rel, scope, xn, field)
             return
+        if under is not None and isinstance(xn, dict):
+            # RR4 #6, RR5 #4: an x-node under "not"/"if" would declare the items of its collection, read by the one
+            # reader of them; they are walked under that keyword too, so the line of the node names their links
+            for item, item_uri in self.sch.item_schemas(field[0], field[1], bool(xn.get("map_keyed"))):
+                self._visit(item, item_uri, "", None, None, (item, item_uri), under)
 
-        ref = node.get("$ref")
-        if isinstance(ref, str):
-            hit = self.refs.resolve(ref, uri, node)  # the holder gives the base its nested "$id" sets
-            if hit is not None:
-                self._visit(hit[0], hit[1], rel, scope, fname)
-        for keyword, _pointer, branch in in_place(node):
-            if keyword in DESCRIBING:  # not under "not" or "if": they describe no value (RR3 #1; the lint refuses what stands only there)
-                self._visit(branch, uri, rel, scope, None)
-        props = node.get("properties")
-        if isinstance(props, dict):
-            for name, sub in props.items():
-                self._visit(sub, uri, f"{rel}.{name}", scope, name)
-        items = node.get("items")
-        if isinstance(items, dict):
-            self._visit(items, uri, f"{rel}[]", scope, None)
-        extra = node.get("additionalProperties")
-        if isinstance(extra, dict):
-            self._visit(extra, uri, f"{rel}{{}}", scope, None)
+        for keyword, label, sub, base in self._edges(node, uri):
+            if keyword == "properties":
+                self._visit(sub, base, f"{rel}.{label}", scope, label, (sub, base), under)
+            elif keyword in ITEM_KEYWORDS:
+                self._visit(sub, base, f"{rel}{'[]' if keyword == 'items' else '{}'}", scope, None, (sub, base), under)
+            elif keyword in NOT_DESCRIBING:  # they describe no value (RR3 #1): entered for the lint alone
+                if self.sightings is not None:
+                    self._visit(sub, base, rel, None, fname, field, under or self.sightings.under(keyword, node, label or ""))
+            else:  # "$ref" and DESCRIBING apply in place: the same value, the same field
+                self._visit(sub, base, rel, scope, fname, field, under)
 
     @staticmethod
     def _valid(xn: dict) -> bool:
@@ -340,7 +370,7 @@ class HostWalk:
         return isinstance(xn.get("id"), str)
 
     def _record(
-        self, node: dict, uri: str, rel: str, scope: ScanNode | None, xn: dict
+        self, node: dict, uri: str, rel: str, scope: ScanNode | None, xn: dict, field: Field
     ) -> None:
         if id(xn) in self._recording:
             if not any(known is xn for known in self.nested_in_itself):
@@ -352,13 +382,31 @@ class HostWalk:
         self._seen.add(seen)
         sn = ScanNode(kind=xn["kind"], value=xn, path=rel)
         (scope.nested if scope is not None else self.top).append(sn)
-        items = self.sch.item_schemas(node, uri, bool(xn.get("map_keyed")))  # every one applies to each item (DEVSPEC-360)
+        keyed = bool(xn.get("map_keyed"))
+        if self.sightings is not None:
+            self._around_the_collection(node, rel, scope, xn, field, keyed)
+        items = self.sch.item_schemas(field[0], field[1], keyed)  # the collection is its field as a whole (DEVSPEC-360, RR5)
         self._recording.append(id(xn))
         try:
             for item, iuri in items:
-                self._visit(item, iuri, "", sn, None)
+                self._visit(item, iuri, "", sn, None, (item, iuri))
         finally:
             self._recording.pop()
+
+    def _around_the_collection(self, node: dict, rel: str, scope: ScanNode | None, xn: dict, field: Field, keyed: bool) -> None:
+        """For the lint: every ``x-node`` of the collection (its field as a whole), so that two of them are seen as two
+        declarations of one collection; and what its ``not``/``if`` hold, an item schema there standing only under them."""
+        sightings = self.sightings
+        assert sightings is not None
+        for schema, base in self.sch.in_place(field[0], field[1]):
+            if schema is not node and "x-node" in schema:
+                sightings.node(schema, scope, rel, field, None)
+            for keyword, pointer, branch in in_place(schema):
+                if keyword in NOT_DESCRIBING:
+                    under = sightings.under(keyword, schema, pointer)
+                    if self.sch.item_schemas(branch, base, keyed):
+                        sightings.item_under(xn, under)
+                    self._visit(branch, base, rel, None, None, field, under)
 
     @staticmethod
     def _add_link(scope: ScanNode, fname: str, lk: Any) -> None:

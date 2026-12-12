@@ -104,6 +104,19 @@ loaded until all are corrected. The lines, copied from runs on copies of the exa
 - `ANNOT-03 extensions/ext_01_database.schema.json /$defs/tables: x-node 'table' is reached from no item: no schema refers to it from the top of a schema file through properties, items, additionalProperties, "$ref" and the keywords that describe the value; refer to it with a "$ref" where its collection belongs, or remove it`
 - `ANNOT-05 extensions/ext_01_database.schema.json /$defs/relies: x-link is reached from no item: no schema refers to it from the top of a schema file through properties, items, additionalProperties, "$ref" and the keywords that describe the value; refer to it with a "$ref" from the link field of the item, or remove it`
 - `ANNOT-05 extensions/ext_01_database.schema.json /properties/datastores/items/properties/tables/items/properties/columns/items/properties/constrains: x-link field 'constrains' does not sit on a node item: an x-link is a property of the item an x-node declares, and no link is read from a property of an object or array further down the item`
+- `ANNOT-05 extensions/ext_01_database.schema.json /properties/datastores/items/properties/tables/items/properties/verified_by/items: x-link stands on the "items" of the field 'verified_by', which describes each member, not the field: move it up to the field 'verified_by'` (on `additionalProperties` the line names "additionalProperties")
+- `ANNOT-05 extensions/ext_01_database.schema.json: the field 'verified_by' of the item of 'table' has more than one x-link, at /properties/datastores/items/properties/tables/items/properties/verified_by and /properties/datastores/items/properties/tables/items/then/properties/verified_by; a field has one: keep one and remove the other`
+- `ANNOT-03 extensions/ext_01_database.schema.json: one collection has more than one x-node, at /properties/datastores/items/properties/tables and /properties/datastores/items/properties/tables/allOf/0; a collection has one: keep one and remove the other`
+
+Where an annotation stands: a field is its property schema plus everything that applies to it in place, `$ref` and
+`allOf`, `anyOf`, `oneOf`, `then`, `else` and `dependentSchemas`, to any depth and across files; its name resets at
+`items`, `additionalProperties` and the top of a file. An `x-link` anywhere in that closure is the field's link, and an
+`x-node` anywhere in a collection's closure declares that collection, whose items are read from all of it. An item is
+the same: its properties (the id, `lifecycle`, `scope`, the contract fields, the link fields) are read from it and from
+what it applies in place. What must hold of every item, the id in `required` and the `scopeReasonRule`, is read through
+`allOf` and `$ref` only, since `then` holds only when its `if` does and `anyOf` needs only one branch. A placement
+line (each line above that names where an annotation stands) is the one line of that annotation: no other check runs on
+it, and nothing inside a refused `x-node` gives a line of its own.
 
 Nothing of an extension schema enters the registry files of the toolkit: `registry-generate` does not read it.
 
@@ -129,8 +142,8 @@ All outputs are byte-deterministic. A toolkit with no `x-node` / `x-link` annota
 |---|---|
 | ANNOT-01 | An `x-node` or `x-link` value does not validate against `vc:core:graph`. |
 | ANNOT-02 | A kind is not kebab-case, or one kind is declared at more than one site. |
-| ANNOT-03 | The node's items schema is missing, the id property is missing or not a string, or a `map_keyed` node lacks `additionalProperties`. |
-| ANNOT-05 | An `x-link` field name is not a link verb, is not an array whose items `$ref` is `vc:core:atoms#kebabId`, `vc:core:atoms#screamingSnakeId` or `vc:core:graph#nodeId`, or does not sit on a node item (a property of the item an `x-node` declares: an `x-link` on a property of an object or array further down the item is refused, `... x-link field 'constrains' does not sit on a node item: an x-link is a property of the item an x-node declares, and no link is read from a property of an object or array further down the item`); or a `"*"` or `about` field whose items do not `$ref` `vc:core:graph#nodeId`. |
+| ANNOT-03 | The node's items schema is missing, the id property is missing or not a string, or a `map_keyed` node lacks `additionalProperties`; an `x-node` stands only under `not` or `if`, or no item reaches it; one collection has more than one `x-node`. |
+| ANNOT-05 | An `x-link` field name is not a link verb, is not an array whose items `$ref` is `vc:core:atoms#kebabId`, `vc:core:atoms#screamingSnakeId` or `vc:core:graph#nodeId`, or does not sit on a node item (a property of the item an `x-node` declares: an `x-link` on a property of an object or array further down the item is refused, `... x-link field 'constrains' does not sit on a node item: an x-link is a property of the item an x-node declares, and no link is read from a property of an object or array further down the item`); or a `"*"` or `about` field whose items do not `$ref` `vc:core:graph#nodeId`. The type is read of the field as a whole (its property schema and what it applies in place). An `x-link` stands on the `items` or `additionalProperties` of a field, on no property, only under `not` or `if`, or where no item reaches it; one field of an item has more than one `x-link`. |
 | ANNOT-07 | An `x-link` kind (or a `same_step_kinds` or `additional_kinds` entry) is not a declared kind or not in `kinds`. |
 | ANNOT-08 | A node item lacks `lifecycle` as `$ref vc:core:graph#lifecycle`; an obligation item lacks `scope`, `scope_reason` or the `scopeReasonRule` in its `allOf`. `top_of_graph` kinds and role `record` kinds are exempt from `lifecycle`, `scope` and `scope_reason`. |
 | ANNOT-20 | The derived step graph has a cycle (raised by the step-order derivation). |
