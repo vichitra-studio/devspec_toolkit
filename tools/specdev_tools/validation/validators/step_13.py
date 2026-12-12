@@ -25,6 +25,8 @@ from ...core.schema_nav import effective_schema
 from ...core.scope_helpers import as_list, dict_items
 from ...core.errors import make_error, SpecError
 from ...core.step_paths import EXTENSION_STEP, EXTENSIONS_DIR_NAME, same_folder
+from ...graph.host_kinds import require_host_kinds
+from ...graph.kinds import HostKindsNotChecked, HostKindsRefused
 from ...graph.ownership import stamp_file_owner
 
 
@@ -207,7 +209,24 @@ def data_file_errors(toolkit_root: str, spec_root: str, name: str) -> list[SpecE
         return []
     if extension_id not in declared:
         return stamp_file_owner([_undeclared_file_error(name)], EXTENSION_STEP)
-    return refused_schema_errors(toolkit_root, spec_root, name)
+    return refused_schema_errors(toolkit_root, spec_root, name) or _not_checked_errors(toolkit_root, spec_root)
+
+
+def _not_checked_errors(toolkit_root: str, spec_root: str) -> list[SpecError]:
+    """The E520 of the folder when the walk of its kinds was not checked in this call (``HostKindsNotChecked``); nothing otherwise.
+
+    Its words say that in this call the data files are not checked either, so a data file of the folder is not
+    validated then: its validation needs the stack the walk lacked, and would end in an E521 RecursionError.  The walk
+    is the one place that knows (``graph.host_kinds.require_host_kinds``; a result it remembers is not walked again).
+    A refusal of the kinds is the graph's finding; the data file is still checked by its schema.
+    """
+    try:
+        require_host_kinds(toolkit_root, spec_root)
+    except HostKindsNotChecked as not_checked:
+        return [not_checked.error]
+    except HostKindsRefused:
+        return []
+    return []
 
 
 def refused_schema_errors(toolkit_root: str, spec_root: str, name: str) -> list[SpecError]:

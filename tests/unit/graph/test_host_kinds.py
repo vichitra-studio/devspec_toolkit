@@ -22,7 +22,7 @@ from specdev_tools.core.registry import clear_shared_caches
 from specdev_tools.graph import kinds as toolkit_kinds
 from specdev_tools.graph.build import build_graph
 from specdev_tools.graph.host_kinds import HOST_ROLES, host_entries, host_kinds, load_kind_registry, overlay
-from specdev_tools.graph.kinds import KindDecl, KindRegistry, KindRegistryError, parse_registry
+from specdev_tools.graph.kinds import HostKindsRefused, KindDecl, KindRegistry, KindRegistryError, parse_registry
 from specdev_tools.graph.resolve import resolve_graph
 from specdev_tools.registry.generate import generate_registry
 
@@ -947,11 +947,17 @@ def _a_kind_no_property_reaches(schema: dict[str, Any]) -> None:
     schema.setdefault("$defs", {})["ledgers"] = {"type": "array", "x-node": node, "items": item}
 
 
-def test_an_obligation_kind_declared_where_no_property_reaches_it_does_not_join_refines(host: Path) -> None:
+def test_an_obligation_kind_declared_where_no_property_reaches_it_is_refused_and_joins_once_a_property_refers_to_it(host: Path) -> None:
+    """Round 6 (RR4 #2, the lead's ruling): before, the kind was accepted in silence and joined nothing; now an ``x-node``
+    the walk of the kinds never reaches is refused with one line on the schema file naming the cause."""
     edit(host, SCHEMA_PLACE, _a_kind_no_property_reaches)
-    registry = load_kind_registry(str(ROOT), str(spec_of(host)))
-    assert "ledger" not in registry.kind_names  # no file of the spec can hold one
-    assert _link_kinds(registry, "task-criterion", "refines") == (*REFINES_KINDS, "table")
+    with pytest.raises(HostKindsRefused) as refused:
+        load_kind_registry(str(ROOT), str(spec_of(host)))
+    assert [line.strip() for line in str(refused.value).splitlines()[1:]] == [
+        f"ANNOT-03 {SCHEMA_PLACE} /$defs/ledgers: x-node 'ledger' is reached from no item: no schema refers to it from the top "
+        'of a schema file through properties, items, additionalProperties, "$ref" and the keywords that describe the value; '
+        'refer to it with a "$ref" where its collection belongs, or remove it'
+    ]
     # the boundary: a property that refers to the definition makes it a kind of the file, and then it joins
     edit(host, SCHEMA_PLACE, lambda schema: schema["properties"].update(ledgers={"$ref": "#/$defs/ledgers"}))
     registry = load_kind_registry(str(ROOT), str(spec_of(host)))

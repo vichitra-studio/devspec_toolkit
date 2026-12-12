@@ -345,6 +345,8 @@ def check_lock(graph: Graph, lock: Lock, seed_texts: Mapping[str, str]) -> list[
     """The findings of the ``trace-lock`` check: E762 (orphan entries), E763 (suspect links) and E882 (baseline marker on a live link).
 
     Never E761: the ``graph`` check reports links with no entry.  The order is orphans, suspects, baseline entries.
+    While a spec file cannot be read (``graph.load_errors``) no link is called suspect: the nodes of that file are
+    missing from the chains above the targets, and the finding that names the file is the one cause (RR4 #7).
     """
-    suspects = [_suspect_error(graph, suspect) for suspect in find_suspects(graph, lock, seed_texts)]
+    suspects = [] if graph.load_errors else [_suspect_error(graph, suspect) for suspect in find_suspects(graph, lock, seed_texts)]
     return [*check_lock_orphans(graph, lock), *suspects, *_baseline_errors(graph, lock)]

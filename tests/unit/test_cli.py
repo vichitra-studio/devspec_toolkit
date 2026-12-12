@@ -1324,6 +1324,7 @@ class CliTests(unittest.TestCase):
                     os.path.abspath(str(repo_root)),
                     canon_dir=os.path.abspath(str(canon_dir)),
                     require_manifest_schema_registration=True,
+                    name_root=None,  # no --git-root: a canon file is named from the toolkit (RR4 #4)
                 )
 
             with patch("specdev_tools.canonical.integrity.validate_canonical_integrity", return_value=[]) as p_integrity:
@@ -1336,6 +1337,7 @@ class CliTests(unittest.TestCase):
                     canon_dir="canon",
                     require_manifest_schema_registration=True,
                     project_canon_dir=None,
+                    name_root=os.path.abspath(str(repo_root)),  # the folder above the spec folder: the host (RR4 #4)
                 )
 
             with patch("specdev_tools.canonical.autofix.canonical_autofix", return_value={}) as p_autofix:

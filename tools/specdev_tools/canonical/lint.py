@@ -20,6 +20,7 @@ from typing import Any
 from jsonschema.exceptions import _WrappedReferencingError  # type: ignore[attr-defined]
 from ..core.errors import SpecError, make_error
 from ..core.registry import SchemaRegistry, get_schema_validator, get_shared_registry
+from ..graph.gitview import relative_inside
 from .registry import (
     canon_file_name,
     compose_modular_manifest,
@@ -446,7 +447,7 @@ def is_checked_by_the_canon_lint(canon_root: str, path: str) -> bool:
     The lint owns those files: a walk of the spec folder by the file validator leaves them to it, so a fault in one is
     one finding, the lint's, which also skips the checks that read the canon.
     """
-    inside = os.path.relpath(os.path.realpath(path), os.path.realpath(canon_root)).split(os.sep)
+    inside = (relative_inside(canon_root, path) or "..").split("/")
     return inside in ([CANON_MANIFEST_FILE], [CANON_ALIASES_FILE]) or (
         len(inside) == 2 and inside[0] == CANON_KINDS_DIR and inside[1].endswith(".json")
     )
@@ -455,10 +456,8 @@ def is_checked_by_the_canon_lint(canon_root: str, path: str) -> bool:
 def _name_base(root: Path, canon_root: Path, name_root: str | None) -> Path:
     """The folder the files of *canon_root* are named from: *name_root* when the canon folder lies inside it (both read
     through symlinks), else *root*."""
-    if name_root is not None:
-        inside = os.path.relpath(os.path.realpath(canon_root), os.path.realpath(name_root))
-        if inside != os.pardir and not inside.startswith(os.pardir + os.sep):
-            return Path(os.path.realpath(name_root))
+    if name_root is not None and relative_inside(name_root, canon_root) is not None:
+        return Path(name_root)
     return root
 
 

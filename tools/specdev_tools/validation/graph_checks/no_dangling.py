@@ -101,8 +101,11 @@ def _is_checked(node: Node, search: _UseSearch) -> bool:
 def check_no_dangling(ctx: GraphCheckContext, mode: Mode) -> list[SpecError]:
     """E740 for each in-play node of a checked role that no holder uses and none of whose contained nodes is used, in step then id order.
 
-    The owner is the furthest step that can use the kind (the ownership table).
+    The owner is the furthest step that can use the kind (the ownership table).  None while a spec file cannot be read
+    (``graph.load_errors``): the user of a node may be in that file, whose finding is the one cause (RR4 #7).
     """
+    if ctx.graph.load_errors:
+        return []
     search = _UseSearch(ctx)
     findings: list[SpecError] = []
     for node in ctx.in_play_nodes():

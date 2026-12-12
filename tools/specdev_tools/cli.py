@@ -921,6 +921,7 @@ def main():
                 canon_dir=args.canon_dir,
                 project_canon_dir=project_canon_dir,
                 require_manifest_schema_registration=True,
+                name_root=git_root,
             )
         else:
             from .canonical.lint import lint_canon_dir
@@ -928,6 +929,7 @@ def main():
                 repo_root,
                 canon_dir=args.canon_dir,
                 require_manifest_schema_registration=True,
+                name_root=git_root,
             )
         if getattr(args, "json_output", False):
             _json_exit(errs, "canonical-lint")
@@ -935,6 +937,7 @@ def main():
             _print_and_exit_if_errors(errs)
     elif args.cmd == "canonical-integrity":
         from .canonical.integrity import validate_canonical_integrity
+        from .graph.gitview import host_root_of
         repo_root = os.path.abspath(args.repo_root)
         spec_dir = os.path.abspath(args.spec_dir)
         git_root = os.path.abspath(args.git_root) if getattr(args, "git_root", None) else None
@@ -947,6 +950,7 @@ def main():
             require_manifest_schema_registration=True,
             project_canon_dir=project_canon_dir,
             **_told(spec_root),
+            name_root=host_root_of(spec_root or spec_dir, git_root),
         )
         if getattr(args, "json_output", False):
             _json_exit(errs, "canonical-integrity")

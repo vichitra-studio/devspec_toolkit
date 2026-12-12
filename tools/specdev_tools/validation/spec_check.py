@@ -248,6 +248,7 @@ def _check_canonical_integrity(ctx: CheckContext) -> dict[str, Any]:
             project_canon_dir=ctx.project_canon_dir,
             spec_root=ctx.effective_spec_root,
             extension_schema_errors=False,
+            name_root=ctx.project_root,
         )
     )
 

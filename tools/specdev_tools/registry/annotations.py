@@ -37,6 +37,8 @@ _ID_ATOM_REFS = frozenset({
 _EXTERNAL_KINDS = frozenset({"seed"})
 # Keys whose values are data, not subschemas.
 _DATA_KEYS = frozenset({"x-node", "x-link", "enum", "const", "default", "examples", "required"})
+# The keywords besides ``properties`` through which the walk of the kinds reaches the item of a collection.
+_ITEM_KEYWORDS = ("items", "additionalProperties")
 
 Site = tuple[str, str]  # (schema URI, JSON pointer)
 _Array = tuple[str, str]  # (the kind an x-node declares, the keyword that holds its item)
@@ -70,6 +72,8 @@ class NodeDecl:
     """Each ``not`` or ``if`` the declaration was reached under."""
     items_under: list[Under] = field(default_factory=list)
     """Each ``not`` or ``if`` under which the collection beside it holds an ``items`` (``additionalProperties`` when map keyed)."""
+    unreached: bool = False
+    """Whether the walk never reached it, under ``not``/``if`` or not: it stands where no schema of the graph refers to it."""
 
 
 @dataclass
@@ -86,6 +90,8 @@ class LinkDecl:
     holders: set[str] = field(default_factory=set)
     under: list[Under] = field(default_factory=list)
     """Each ``not`` or ``if`` the declaration was reached under with no node item holding it."""
+    unreached: bool = False
+    """Whether the walk never reached it (its *field_name* is then unknown: ``None``)."""
 
 
 @dataclass
@@ -94,10 +100,14 @@ class AnnotationDecls:
     links: list[LinkDecl] = field(default_factory=list)
     registry: SchemaRegistry | None = None
     graph_present: bool = False
+    unreached_nodes: list[NodeDecl] = field(default_factory=list)
+    """The ``x-node`` declarations the walk never reached (RR4 #2): for the lint to refuse, read by nothing else."""
+    unreached_links: list[LinkDecl] = field(default_factory=list)
+    """The ``x-link`` declarations the walk never reached."""
 
     @property
     def empty(self) -> bool:
-        return not self.graph_present or (not self.nodes and not self.links)
+        return not self.graph_present or (not self.nodes and not self.links and not self.unreached_nodes and not self.unreached_links)
 
 
 class SchemaRefs:
@@ -142,6 +152,11 @@ class SchemaRefs:
 class AnnotationWalker:
     """Provenance-tracking walk over every schema of the store, recording annotations.
 
+    Each document is walked from its top as the walk of the kinds walks a schema (``annotation_scan.HostWalk``): through
+    ``properties``, ``items``, ``additionalProperties``, ``$ref`` (which keeps the property name it stands for) and the
+    keywords of ``IN_PLACE``; a definition (``$defs``, or any other keyword) is reached only through a ``$ref`` (RR4 #2,
+    #3).  What the walk never reaches is found by ``unreached`` for the lint to refuse.
+
     A link sits on a node item when its ``x-link`` is on a property of the item of an ``x-node`` (the item reached
     through ``$ref`` and the keywords that describe it, ``DESCRIBING``): only those are read as links of the node, so
     only those get the kind as a holder (ANNOT-05).  A property of an object or array further down the item holds none.
@@ -153,7 +168,7 @@ class AnnotationWalker:
         self.refs = refs
         self.nodes: dict[Site, NodeDecl] = {}
         self.links: dict[tuple[Site, str | None], LinkDecl] = {}
-        self._visited: set[tuple[str, str, str | None, str | None, _Array | None, Under | None, _Array | None]] = set()
+        self._visited: set[tuple[str, str, str | None, str | None, str | None, _Array | None, Under | None, _Array | None]] = set()
         self.items_under: dict[str, list[Under]] = {}
         """By kind: each ``not`` or ``if`` under which the collection of the kind holds its item keyword."""
 
@@ -175,14 +190,14 @@ class AnnotationWalker:
         """
         if not isinstance(node, dict):
             return
-        key = (uri, ptr, item_of, holder, array, under, lost)
+        key = (uri, ptr, item_of, holder, fname, array, under, lost)
         if key in self._visited:
             return
         self._visited.add(key)
         file = self.refs.file_of(uri)
         array = self._note_node(node, uri, ptr, file, under) or array
         self._note_link(node, uri, ptr, file, fname, holder, under)
-        self._descend(node, uri, ptr, item_of, holder, array, under, lost)
+        self._descend(node, uri, ptr, item_of, holder, array, under, lost, fname)
 
     def _note_node(self, node: dict, uri: str, ptr: str, file: str, under: Under | None = None) -> _Array | None:
         """Record *node*'s ``x-node``; return the kind it declares and the keyword that holds its item (``items``, ``additionalProperties`` when map keyed), or ``None``."""
@@ -221,7 +236,7 @@ class AnnotationWalker:
 
     def _descend(
         self, node: dict, uri: str, ptr: str, item_of: str | None, holder: str | None, array: _Array | None,
-        under: Under | None = None, lost: _Array | None = None,
+        under: Under | None = None, lost: _Array | None = None, fname: str | None = None,
     ) -> None:
         """Walk every schema under *node*: what is in place of it keeps its standing, the item of its *array* is that kind's item.
 
@@ -234,7 +249,7 @@ class AnnotationWalker:
             if k == "$ref" and isinstance(v, str):
                 hit = self.refs.target(v, uri, node)
                 if hit is not None:
-                    self.walk(hit[0], hit[1].document, hit[1].pointer, item_of, holder, None, array, under, lost)
+                    self.walk(hit[0], hit[1].document, hit[1].pointer, item_of, holder, fname, array, under, lost)
             elif k == "properties" and isinstance(v, dict):
                 for name, sub in v.items():
                     self.walk(sub, uri, f"{child}/{pointer_token(name)}", None, item_of, name, None, under)
@@ -245,10 +260,46 @@ class AnnotationWalker:
                 below_keyword = under or (k, self.refs.file_of(uri), child)
                 for _keyword, below, sub in in_place({k: v}):
                     self.walk(sub, uri, f"{ptr}{below}", None, None, None, None, below_keyword, array or lost)
-            else:
+                    self._beside_a_node_under(node, uri, ptr, sub, below_keyword)
+            elif k in _ITEM_KEYWORDS:
                 if lost is not None and under is not None and k == lost[1] and under not in self.items_under.setdefault(lost[0], []):
                     self.items_under[lost[0]].append(under)
                 self._walk_value(v, uri, child, array[0] if array is not None and k == array[1] else None, None, under)
+
+    def _beside_a_node_under(self, node: dict, uri: str, ptr: str, sub: Any, under: Under) -> None:
+        """RR4 #6: an ``x-node`` standing in a ``not``/``if`` of *node* would declare the items beside it; walk them under that
+        keyword too, so the links of that item are named by the one line of the node, not by lines of their own."""
+        declared = sub.get("x-node") if isinstance(sub, dict) else None
+        if not isinstance(declared, dict):
+            return
+        key = "additionalProperties" if declared.get("map_keyed") else "items"
+        if key in node:
+            self._walk_value(node[key], uri, f"{ptr}/{key}", None, None, under)
+
+    def unreached(self) -> tuple[list[NodeDecl], list[LinkDecl]]:
+        """The ``x-node`` and ``x-link`` declarations of the store the walk never reached, in document order."""
+        reached_links = {site for site, _name in self.links}
+        nodes: list[NodeDecl] = []
+        links: list[LinkDecl] = []
+        for uri, doc in self.refs.store.items():
+            file = self.refs.file_of(uri)
+            pending: list[tuple[Any, str]] = [(doc, "")]
+            while pending:
+                value, ptr = pending.pop()
+                if isinstance(value, list):
+                    pending.extend(reversed([(sub, f"{ptr}/{index}") for index, sub in enumerate(value)]))
+                    continue
+                if not isinstance(value, dict):
+                    continue
+                site = (uri, ptr)
+                if "x-node" in value and site not in self.nodes:
+                    declared = value["x-node"]
+                    kind = declared.get("kind") if isinstance(declared, dict) else None
+                    nodes.append(NodeDecl(kind, declared, site, ptr or "/", file, value, uri, unreached=True))
+                if "x-link" in value and site not in reached_links:
+                    links.append(LinkDecl(None, value["x-link"], site, ptr or "/", file, value, uri, unreached=True))
+                pending.extend(reversed([(sub, f"{ptr}/{pointer_token(k)}") for k, sub in value.items() if k not in _DATA_KEYS]))
+        return nodes, links
 
     def _walk_value(self, value: Any, uri: str, child: str, item_of: str | None, holder: str | None, under: Under | None = None) -> None:
         """Walk the value of a keyword at the pointer *child*: an object as a schema (a map of names is walked through it), each member of a list."""
@@ -279,11 +330,14 @@ def collect_annotations(repo_root: str, spec_root: str | None = None) -> Annotat
     walker.walk_all()
     for decl in walker.nodes.values():
         decl.items_under = list(walker.items_under.get(decl.kind, [])) if isinstance(decl.kind, str) else []
+    unreached_nodes, unreached_links = walker.unreached()
     return AnnotationDecls(
         nodes=list(walker.nodes.values()),
         links=list(walker.links.values()),
         registry=reg,
         graph_present=True,
+        unreached_nodes=unreached_nodes,
+        unreached_links=unreached_links,
     )
 
 
@@ -473,6 +527,8 @@ def _lint_node(sch: SchemaReader, n: NodeDecl, covered: set[Under] | None = None
     """
     loc = _where(n.schema_file, n.path)
     if n.under and not n.reached:
+        if covered is not None:
+            covered.update(n.under)  # RR4 #6: the links of the item it would declare are named by this line
         return [
             f"ANNOT-03 {loc}: x-node {n.kind!r} stands only under {_under_words(n.under[0], n.schema_file)}, which "
             'describes no item; move it out of it, or to "then"/"else"'
@@ -525,7 +581,10 @@ def _lint_links(
         loc = _where(lk.schema_file, lk.path)
         name = lk.field_name
         if name is None or name not in verbs:
-            issues.append(f"ANNOT-05 {loc}: x-link field {name!r} is not a verb of linkVerb")
+            issues.append(
+                f"ANNOT-05 {loc}: x-link is on no property: it stands on a link field, a property of the item an x-node declares"
+                if name is None else f"ANNOT-05 {loc}: x-link field {name!r} is not a verb of linkVerb"
+            )
         t, _ = sch.get(lk.container, lk.uri, "type")
         items, _ = sch.get(lk.container, lk.uri, "items")
         ref = items.get("$ref") if isinstance(items, dict) else None
@@ -581,5 +640,40 @@ def lint_annotations(decls: AnnotationDecls) -> list[str]:
     covered: set[Under] = set()
     for n in valid_nodes:
         issues += _lint_node(sch, n, covered)
-    declared = {n.kind for n in valid_nodes} | _EXTERNAL_KINDS
-    return issues + _lint_links(sch, valid_links, verbs, declared, covered)
+    # a kind declared where the walk never reaches is still declared: its own line names the cause, not ANNOT-07 lines
+    declared = {n.kind for n in valid_nodes} | {n.kind for n in decls.unreached_nodes} | _EXTERNAL_KINDS
+    return issues + _lint_links(sch, valid_links, verbs, declared, covered) + _lint_unreached(decls)
+
+
+_NO_ITEM = (
+    "no schema refers to it from the top of a schema file through properties, items, additionalProperties, \"$ref\" "
+    "and the keywords that describe the value"
+)
+
+
+def _lint_unreached(decls: AnnotationDecls) -> list[str]:
+    """ANNOT-03 / ANNOT-05: one line for each annotation the walk never reached (RR4 #2), but for one inside an unreached
+    ``x-node`` (that node's line names the cause)."""
+    issues: list[str] = []
+    named: list[Site] = []
+    for n in decls.unreached_nodes:
+        if any(_inside(n.site, outer) for outer in named):
+            continue
+        named.append(n.site)
+        issues.append(
+            f"ANNOT-03 {_where(n.schema_file, n.path)}: x-node {n.kind!r} is reached from no item: {_NO_ITEM}; "
+            "refer to it with a \"$ref\" where its collection belongs, or remove it"
+        )
+    for lk in decls.unreached_links:
+        if any(_inside(lk.site, outer) for outer in named):
+            continue
+        issues.append(
+            f"ANNOT-05 {_where(lk.schema_file, lk.path)}: x-link is reached from no item: {_NO_ITEM}; "
+            "refer to it with a \"$ref\" from the link field of the item, or remove it"
+        )
+    return issues
+
+
+def _inside(site: Site, outer: Site) -> bool:
+    """Whether *site* lies below *outer* in the same document."""
+    return site[0] == outer[0] and site[1].startswith(outer[1] + "/")

@@ -119,12 +119,18 @@ def host_root_of(spec_root: str, git_root: str | None = None) -> str:
     return os.path.abspath(git_root) if git_root else os.path.dirname(os.path.abspath(spec_root))
 
 
-def relative_inside(root: str, path: str) -> str | None:
-    """*path* relative to *root* (both resolved through symlinks), ``/``-separated; ``None`` when it lies outside *root*."""
-    relative = os.path.relpath(os.path.realpath(path), os.path.realpath(root))
-    if relative == os.pardir or relative.startswith(os.pardir + os.sep):
-        return None
-    return Path(relative).as_posix()
+def relative_path(root: str | os.PathLike[str], path: str | os.PathLike[str]) -> str:
+    """*path* relative to *root*, both resolved through symlinks, ``/``-separated (``..`` when it lies outside *root*).
+
+    The one way a finding names a file from a folder, so that no absolute path of the host is printed (RR3 #5).
+    """
+    return Path(os.path.relpath(os.path.realpath(path), os.path.realpath(root))).as_posix()
+
+
+def relative_inside(root: str | os.PathLike[str], path: str | os.PathLike[str]) -> str | None:
+    """*path* relative to *root* (``relative_path``); ``None`` when it lies outside *root*."""
+    relative = relative_path(root, path)
+    return None if relative == ".." or relative.startswith("../") else relative
 
 
 def toolkit_from_host(host_root: str, repo_root: str) -> str:

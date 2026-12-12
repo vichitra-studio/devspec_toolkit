@@ -3367,7 +3367,8 @@ changes:
       missing or unknown $schema, a finding of a step's deep checks) names its
       file relative to the spec folder, as the finding's file does; so do the
       other findings that named a file by its absolute path (a canon file
-      that cannot be read or fails its schema, a step file that is no JSON,
+      that cannot be read or fails its schema, the toolkit's named from the
+      git root in a submodule host, as devspec_toolkit/canon/manifest.json, a step file that is no JSON,
       the seed manifest and a seed path, the command-prefix allowlist
       warning, the trace lock's E760 and its three repair commands, status's
       note on an unreadable file), and the step gate's run on the merge-base
@@ -3387,7 +3388,11 @@ changes:
       The hallucination lint skips its NFR check in silence (W570 GRACEFUL_SKIP
       only when the file is absent), the quality and glossary-drift lints and
       registry-check (no E622) skip the file, and the trace-lock check does not
-      report the entries of its links as orphans (no E762). A seed manifest
+      report the entries of its links as orphans (no E762). While any spec
+      file cannot be read, no link is reported as suspect (E763) and no node
+      or term as unused (E740, E741): the nodes of that file are missing, and
+      the finding that names the file is the one cause until it is repaired.
+      A seed manifest
       whose top level is no object no longer crashes spec-check or status, and
       the seed lint's finding on a manifest that breaks its schema is the file
       validator's one finding (DEVSPEC-362, DEVSPEC-364). A file of the
@@ -3440,7 +3445,12 @@ changes:
       10.2.2.1), so an x-node, an x-link or the items of a node that stand
       only under one of them are refused with one line that names the
       keyword. A link under not, read earlier in this release, is no longer
-      read.
+      read. The lint reads an extension schema as the walk of the kinds does,
+      from the top of the file: a definition is reached only through a $ref,
+      and an x-link on a definition that a link field refers to is that
+      field's link, as if written inline. An x-node or x-link that no schema
+      reaches is refused with one line ("... is reached from no item: ..."),
+      with no other line for what it holds.
     breaking: false
     migration:
       action: none
@@ -3448,9 +3458,12 @@ changes:
   - type: fix
     description: >
       The walk of the extension kinds and the canonical integrity check read
-      each schema once per place, so a schema whose definitions share
-      definitions (a chain of diamonds) no longer takes time exponential in
-      its length (DEVSPEC-365). A schema whose allOf applies one definition
+      each schema once per place, and the walk of the kinds does not enter a
+      schema from which no x-node or x-link can be reached (DEVSPEC-365). So a
+      chain of definitions that each refer to the next twice, through allOf
+      or through two properties, takes time linear in its length, unless an
+      annotation lies below the properties: each path to it is then an entry
+      of its own, walked once. A schema whose allOf applies one definition
       twice to the same value still costs that in the JSON Schema validator
       itself.
     breaking: false

@@ -36,6 +36,7 @@ from typing import Any, NamedTuple
 
 from ..core.json_utils import detect_indent
 from ..graph.contract import normalise_text
+from ..graph.gitview import relative_path
 from .registry import label_matches_entry
 from ..trace.lockfile import replace_file_atomically
 
@@ -241,7 +242,7 @@ def run_canon_accept(
 
     # lifecycle.accepted_from: the spec file's path relative to the host root (else the toolkit root), never absolute
     base = Path(os.path.abspath(git_root)) if git_root else root
-    accepted_from = Path(os.path.relpath(os.path.realpath(spec_path), os.path.realpath(base))).as_posix()
+    accepted_from = relative_path(base, spec_path)
 
     # Index the existing entries by id for duplicate and change detection
     existing_by_id: dict[str, dict[str, Any]] = {}

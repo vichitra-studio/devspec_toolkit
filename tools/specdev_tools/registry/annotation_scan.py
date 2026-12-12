@@ -208,7 +208,10 @@ class HostWalk:
 
     A schema node is walked once for each place it is reached at (its scope, its path and the property it is): what a
     walk adds (an entry, a link) depends on those alone, so a definition that many paths reach through ``$ref`` (a chain
-    of diamonds) is walked once there, not once per path (DEVSPEC-365).
+    of diamonds) is walked once there, not once per path (DEVSPEC-365).  A schema node from which no ``x-node`` and no
+    ``x-link`` can be reached adds nothing, so it is not entered at all (``_dead``, found once per run without
+    recursion): a chain of ``properties`` diamonds with nothing below costs time linear in its length, and one with an
+    annotation below is walked once per path, as each path is an entry of its own (RR4 #5).
     """
 
     def __init__(self, refs: SchemaRefs, reader: SchemaReader):
@@ -220,12 +223,58 @@ class HostWalk:
         self._active: set[tuple[int, int]] = set()
         self._walked: set[tuple[int, int, str, str | None, str]] = set()
         self._recording: list[int] = []
+        self._dead: set[int] = set()
 
     def run(self, uri: str) -> list[ScanNode]:
         doc = self.refs.store.get(uri)
         if isinstance(doc, dict):
+            self._dead = self._without_annotation(doc, uri)
             self._visit(doc, uri, "", None, None)
         return self.top
+
+    def _below(self, node: dict, uri: str) -> list[tuple[Any, str]]:
+        """The schemas ``_visit_inner`` may enter from *node*, each with the base URI it is read against."""
+        found: list[tuple[Any, str]] = []
+        ref = node.get("$ref")
+        if isinstance(ref, str):
+            hit = self.refs.resolve(ref, uri, node)
+            if hit is not None:
+                found.append((hit[0], hit[1]))
+        found.extend((branch, uri) for keyword, _pointer, branch in in_place(node) if keyword in DESCRIBING)
+        props = node.get("properties")
+        if isinstance(props, dict):
+            found.extend((sub, uri) for sub in props.values())
+        found.extend((node[key], uri) for key in ("items", "additionalProperties") if isinstance(node.get(key), dict))
+        return found
+
+    def _without_annotation(self, root: dict, uri: str) -> set[int]:
+        """The ids of the schema nodes reachable from *root* from which no ``x-node`` or ``x-link`` can be reached.
+
+        One pass over the nodes and their edges (no recursion), then a backward pass from the annotated ones.
+        """
+        above: dict[int, list[int]] = {}
+        annotated: list[int] = []
+        seen: set[int] = set()
+        pending: list[tuple[Any, str]] = [(root, uri)]
+        while pending:
+            node, base = pending.pop()
+            if not isinstance(node, dict) or id(node) in seen:
+                continue
+            seen.add(id(node))
+            if "x-node" in node or "x-link" in node:
+                annotated.append(id(node))
+            for sub, sub_base in self._below(node, base):
+                if isinstance(sub, dict):
+                    above.setdefault(id(sub), []).append(id(node))
+                    pending.append((sub, sub_base))
+        live: set[int] = set()
+        while annotated:
+            current = annotated.pop()
+            if current in live:
+                continue
+            live.add(current)
+            annotated.extend(above.get(current, ()))
+        return seen - live
 
     def _visit(
         self,
@@ -235,7 +284,7 @@ class HostWalk:
         scope: ScanNode | None,
         fname: str | None,
     ) -> None:
-        if not isinstance(node, dict):
+        if not isinstance(node, dict) or id(node) in self._dead:
             return
         place = (id(node), id(scope), rel, fname, uri)
         guard = (id(node), id(scope))  # not the path: it grows on each turn of a cycle

@@ -243,6 +243,7 @@ def validate_file(
                 require_manifest_schema_registration=True,
                 project_canon_dir=project_canon_dir,
                 spec_root=host_root,
+                name_root=host_root_of(host_root or os.path.dirname(path), git_root),
             )
             if canonical_errors:
                 enhanced_errors.extend(canonical_errors)
@@ -329,6 +330,7 @@ def validate_dir(repo_root: str, spec_dir: str, project_canon_dir: str | None = 
                 project_canon_dir=project_canon_dir,
                 spec_root=known_root,
                 extension_schema_errors=False,
+                name_root=host_root_of(known_root, git_root),
             )
         )
 

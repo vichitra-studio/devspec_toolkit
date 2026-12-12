@@ -397,9 +397,10 @@ apart, by ``MAX_HOPS``.  Measured under the default stack of 1000 frames, with `
 the meta-schema check), ends in RecursionError from 117 levels; ``properties`` from about 185; a keyword no reader walks
 still reads at 300.  At 100 the read holds for a caller up to about 190 frames deep.  A deeper caller gets a refusal
 that names that cause, not a raised error, from the two readers that guard it: the meta-schema check here
-(``NO_STACK_LEFT``) and the walk of the kinds (``graph.host_kinds._walked``, which holds the graph's walk too).  The
-other readers (the validation of a data file, ``json schema``) do not guard it.  100 holds 40 levels of ``allOf`` at an
-item (two levels of the file each)."""
+(``NO_STACK_LEFT``) and the walk of the kinds (``graph.host_kinds._walked``, which holds the graph's walk too).  In a
+walk of the folder a data file is not validated while either says so (``step_13.data_file_errors``).  The other
+readers (the validation of a data file asked about alone, ``json schema``) do not guard it.  100 holds 40 levels of
+``allOf`` at an item (two levels of the file each)."""
 MAX_HOPS = 100
 """The ``$ref`` hops through distinct schemas a chain of an extension schema may have (``_ref_chain`` says what it counts):
 each hop is a few frames of the walk of the kinds, on top of the nesting.  Measured as ``MAX_DEPTH`` was, with a file at
@@ -698,8 +699,8 @@ def _ref_chain(uri: str, documents: Mapping[str, Any]) -> str | None:
     (a tree, or a loop ``_self_reference`` judges) ends it.  It is counted without recursion, in one pass from the top
     of *uri* in document order, and the chain onward from a schema is counted once, where the pass first reaches it
     (with the schemas then on the chain cut off), and reused.  So it is not the longest path a walk can take: the walks
-    of the kinds may follow more hops (the reviewer's ring1, a ring of 99 entered at two places: 99 counted, about 197
-    followed by the graph's walk); what that costs of the stack is guarded where the walk starts
+    of the kinds may follow more hops (a ring of 99 entered at two places counts 99, and a walk may go around it from
+    each entry); what that costs of the stack is guarded where the walk starts
     (``graph.host_kinds._walked``).  The words name the ``$ref`` the longest chain counted starts from and the other
     files it runs through.
     """

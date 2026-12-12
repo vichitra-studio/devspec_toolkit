@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import tempfile
 from pathlib import Path
@@ -122,7 +123,8 @@ def _submodule_host(destination: Path) -> Path:
     ],
 )
 def test_a_toolkit_file_outside_the_spec_folder_is_named_from_the_git_root(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], place: str, break_it: Callable[[Path], None], expected: str
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, place: str,
+    break_it: Callable[[Path], None], expected: str,
 ) -> None:
     """A file outside the spec folder is named relative to the git root (RR3 #5): the toolkit's ``canon/manifest.json``
     of a submodule host is ``devspec_toolkit/canon/manifest.json``, never the bare name the project canon's
@@ -130,6 +132,15 @@ def test_a_toolkit_file_outside_the_spec_folder_is_named_from_the_git_root(
     host = _submodule_host(tmp_path / "h")
     break_it(host / "devspec_toolkit")
     flags = ["--repo-root", str(host / "devspec_toolkit"), "--spec-root", str(host / "spec"), "--git-root", str(host)]
-    for command in ("spec-check", "validate-all"):
-        _code, out, err = run_split(capsys, command, str(host / "spec"), *flags)
-        assert expected in (out + err).splitlines(), (command, place, out + err)
+    bare = re.compile(rf"(?<![\w/.-]){re.escape(place)}")  # the toolkit file under the name of the project's (RR4 #4)
+    for command in ("spec-check", "validate-all", "status"):
+        _code, out, err = run_split(capsys, command, *((str(host / "spec"),) if command != "status" else ()), *flags)
+        lines = (out + err).splitlines()
+        if command != "status":
+            assert expected in lines, (command, place, out + err)
+        assert [line for line in lines if bare.search(line)] == [], (command, place)
+        found = [line.strip() for line in lines if place in line and line.strip().startswith(("E520", "warning"))]
+        assert len(set(found)) <= 1, (command, found)  # one finding, however often a report repeats it
+    monkeypatch.chdir(host)
+    _code, out, err = run_split(capsys, "validate", "spec/04_fr_list.json", "--repo-root", "devspec_toolkit", "--git-root", ".")
+    assert [line for line in (out + err).splitlines() if bare.search(line)] == [], out + err

@@ -44,6 +44,8 @@ def validate_canonical_integrity(
     project_canon_dir: str | None = None,
     spec_root: str | None = None,
     extension_schema_errors: bool = True,
+    *,
+    name_root: str | None = None,
 ) -> list[SpecError]:
     """Canonical integrity of every artifact under *spec_dir*.
 
@@ -70,6 +72,7 @@ def validate_canonical_integrity(
         canon_dir=canon_dir,
         project_canon_dir=project_canon_dir,
         require_manifest_schema_registration=require_manifest_schema_registration,
+        name_root=name_root,  # the git root, which names a toolkit canon file inside it (lint_canon_dir; RR4 #4)
     )
     if preflight_errors:
         return _uniq(preflight_errors)
@@ -127,6 +130,8 @@ def validate_canonical_integrity_file(
     require_manifest_schema_registration: bool = True,
     project_canon_dir: str | None = None,
     spec_root: str | None = None,
+    *,
+    name_root: str | None = None,
 ) -> list[SpecError]:
     """Canonical integrity of the one artifact *path*.
 
@@ -139,6 +144,7 @@ def validate_canonical_integrity_file(
         canon_dir=canon_dir,
         project_canon_dir=project_canon_dir,
         require_manifest_schema_registration=require_manifest_schema_registration,
+        name_root=name_root,  # the git root, which names a toolkit canon file inside it (lint_canon_dir; RR4 #4)
     )
     if preflight_errors:
         return _uniq(preflight_errors)

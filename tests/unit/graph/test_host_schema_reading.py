@@ -23,7 +23,7 @@ from specdev_tools.graph.host_kinds import host_kinds, load_kind_registry
 from specdev_tools.validation.spec_check import run_spec_check_json
 
 from ..trace._lock_support import ROOT
-from ._extension import DATA_PLACE, PARKED_TABLE, SCHEMA_PLACE, STEP_13, TABLE, TABLES_POINTER, datastores, edit, extension_host, graph_of, lines, refusal, spec_of, table, tables
+from ._extension import DATA_PLACE, PARKED_TABLE, SCHEMA_PLACE, SECOND_DATA_PLACE, STEP_13, TABLE, TABLES_POINTER, add_second, datastores, edit, extension_host, graph_of, lines, refusal, second_schema, spec_of, table, tables
 
 Change = Callable[[dict[str, Any]], None]
 
@@ -318,3 +318,133 @@ def test_the_canonical_integrity_check_reads_a_chain_of_diamonds_in_time_linear_
     per_value = 8 * 2  # eight more diamonds, two $refs each, read once for each value of a table
     values = 200  # far above the values of the example's tables
     assert _integrity_lookups(long, monkeypatch) - _integrity_lookups(short, monkeypatch) <= per_value * values
+
+
+# --- round 6 (RR4 #2, #3, #5, #6): the lint reads what the walk of the kinds reaches, from the top of each schema -----------
+
+def _tables_in_defs(holder_tables: Any) -> Change:
+    """The tables array (with its ``x-node``) moved to ``$defs.tables``; the datastore item's ``tables`` becomes *holder_tables*, which may refer to it."""
+    def change(schema: dict[str, Any]) -> None:
+        schema.setdefault("$defs", {})["tables"] = tables(schema)
+        _holder(schema)["tables"] = holder_tables
+
+    return change
+
+
+def _pdef_if_bad(schema: dict[str, Any]) -> None:
+    """RR4 #2 ``pdef_if_bad``: the datastore item reaches ``$defs.tables`` only under ``if``."""
+    _tables_in_defs(True)(schema)
+    datastores(schema)["items"]["if"] = {"properties": {"tables": {"$ref": "#/$defs/tables"}}}
+
+
+def _plinkdef(schema: dict[str, Any]) -> None:
+    """RR4 #3 ``plinkdef``: the table item's ``verified_by`` is a ``$ref`` to a definition that carries the ``x-link``."""
+    fields = tables(schema)["items"]["properties"]
+    schema.setdefault("$defs", {})["vb"] = fields["verified_by"]
+    fields["verified_by"] = {"$ref": "#/$defs/vb"}
+
+
+def _plinkdef_if(schema: dict[str, Any]) -> None:
+    """RR4 #3 ``plinkdef_if``: the same definition, named only from a ``verified_by`` under ``if``."""
+    item = tables(schema)["items"]
+    schema.setdefault("$defs", {})["vb"] = item["properties"].pop("verified_by")
+    item["if"] = {"properties": {"verified_by": {"$ref": "#/$defs/vb"}}}
+
+
+def _pnode_if(schema: dict[str, Any]) -> None:
+    """RR4 #6 ``pnode_if``: the tables ``x-node`` moved into ``tables.if``; the items stay beside it."""
+    array = tables(schema)
+    array["if"] = {"x-node": array.pop("x-node")}
+
+
+def test_an_x_link_on_a_definition_a_link_field_refers_to_is_read_as_the_inline_link(tmp_path: Path) -> None:
+    """RR4 #3, the lead's ruling from 2020-12 §8.2.3.1: before, ``ANNOT-05 ... /$defs/vb: x-link field None is not a verb``.
+    The definition is in place of the field ``verified_by``, so its ``x-link`` is that field's: the same findings and links."""
+    inline = extension_host(tmp_path / "inline")
+    referred = extension_host(tmp_path / "referred")
+    edit(referred, SCHEMA_PLACE, _plinkdef)
+    found = _spec_check(referred)
+    assert not [entry for entry in found if entry[0] == "E520"], found
+    assert found == _spec_check(inline)
+    links = {node_id: graph_of(inline).by_id[node_id].links for node_id in (TABLE, PARKED_TABLE)}
+    assert {node_id: graph_of(referred).by_id[node_id].links for node_id in (TABLE, PARKED_TABLE)} == links
+
+
+_UNREACHED: dict[str, tuple[Change, str, str]] = {  # (the edit, the start of its one line, a data file that breaks the edited schema)
+    "pdef_if_bad: an x-node in $defs reached only under if": (
+        _pdef_if_bad, "ANNOT-03 " + SCHEMA_PLACE + " /$defs/tables: x-node 'table' stands only under \"if\" at /properties/datastores/items/if", ""),
+    "pdef_none: an x-node in $defs no schema refers to": (
+        _tables_in_defs({"type": "array"}), "ANNOT-03 " + SCHEMA_PLACE + " /$defs/tables: x-node 'table' is reached from no item", ""),
+    "plinkdef_if: a link definition named only under if": (
+        _plinkdef_if, "ANNOT-05 " + SCHEMA_PLACE + " /$defs/vb: x-link 'verified_by' stands only under \"if\" at " + TABLES_POINTER + "/items/if", DATA_PLACE),
+    "pnode_if: an x-node standing under if inline": (
+        _pnode_if, "ANNOT-03 " + SCHEMA_PLACE + " " + TABLES_POINTER + "/if: x-node 'table' stands only under \"if\" at " + TABLES_POINTER + "/if", ""),
+}
+
+
+@pytest.mark.parametrize("case", sorted(_UNREACHED))
+def test_an_annotation_the_walk_of_the_kinds_never_reaches_is_one_line_and_no_knock_on(tmp_path: Path, case: str) -> None:
+    """RR4 #2 and #6, the lead's ruling: the lint finds what is reached as the walk of the kinds does (from the top of each
+    schema, through ``$ref`` and ``DESCRIBING``), so an annotation it never reaches is refused with ONE line on the schema
+    file naming the cause, and nothing else: before, ``pdef_if_bad`` gave E700, E740 and two E752 and no line naming
+    ``if``; ``pdef_none`` was silent; ``pnode_if`` gave two ANNOT-05 lines naming the wrong cause; ``plinkdef_if`` said
+    "x-link None"."""
+    change, start, data_breaks = _UNREACHED[case]
+    base = extension_host(tmp_path / "base")
+    host = extension_host(tmp_path / "host")
+    edit(host, SCHEMA_PLACE, change)
+    error = refusal(host)
+    (line,) = lines(error)
+    assert line.startswith(start) and "None" not in line, line
+    # plinkdef_if: the table item keeps additionalProperties false, so the data's verified_by breaks the schema as
+    # written; its data file keeps that finding of its own (the lead's ruling (a) of round 5)
+    assert _new_findings(base, host) == {("E520", error.file), *((("E520", data_breaks),) if data_breaks else ())}
+
+
+def _property_diamonds(count: int) -> Change:
+    """RR4 #5: ``d_i`` reaches ``d_(i+1)`` as two properties ``a`` and ``b``; ``d_count`` is empty, so nothing is below."""
+    def change(schema: dict[str, Any]) -> None:
+        defs = schema.setdefault("$defs", {})
+        for index in range(count):
+            defs[f"d{index}"] = {"type": "object", "properties": {"a": {"$ref": f"#/$defs/d{index + 1}"}, "b": {"$ref": f"#/$defs/d{index + 1}"}}}
+        defs[f"d{count}"] = {}
+        tables(schema)["items"]["properties"]["shape"] = {"$ref": "#/$defs/d0"}
+
+    return change
+
+
+def test_a_chain_of_property_diamonds_with_no_annotation_below_is_not_walked_once_per_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """RR4 #5 (DEVSPEC-365): a schema that can reach no ``x-node`` and no ``x-link`` adds nothing, so the walk of the
+    kinds does not enter it once per path (the reviewer: 1,048,689 visits at 18, 9.6 s at 20)."""
+    short = extension_host(tmp_path / "short")
+    edit(short, SCHEMA_PLACE, _property_diamonds(10))
+    long = extension_host(tmp_path / "long")
+    edit(long, SCHEMA_PLACE, _property_diamonds(20))
+    assert _visits(long, monkeypatch) - _visits(short, monkeypatch) <= 10 * 8
+
+
+# --- round 6, the lead's check: "reached from no item" is computed across the folder ------------------------------------
+
+_CACHE = {"cache_id": "cache-reset-attempts", "name": "Reset attempts", "derives_from": ["identity-service"]}
+
+
+def test_an_x_node_in_one_file_reached_only_from_another_file_is_accepted_and_built_where_the_other_s_data_holds_it(host: Path) -> None:
+    """A ``$ref`` may name another document (2020-12 §8.2.3.1): ext_01 holds the cache array with its ``x-node`` in
+    ``$defs``, which no property of ext_01 reaches; ext_02's ``caches`` refers to it.  A right pair: no ANNOT line, and
+    the caches are nodes of ext_02's data file."""
+    second = second_schema()
+    array = second["properties"]["caches"]
+    edit(host, SCHEMA_PLACE, lambda schema: schema.setdefault("$defs", {}).__setitem__("caches", array))
+    second["properties"]["caches"] = {"$ref": "vc:ext-01-database#/$defs/caches"}
+    add_second(host, second, _CACHE)
+    graph = graph_of(host)
+    assert (graph.by_id["cache-reset-attempts"].kind, graph.by_id["cache-reset-attempts"].file) == ("cache", SECOND_DATA_PLACE)
+    assert [(link.field, link.target) for link in graph.by_id["cache-reset-attempts"].links] == [("derives_from", "identity-service")]
+
+
+def test_an_x_link_in_one_file_reached_only_from_another_file_is_the_link_of_the_item_that_refers_to_it(host: Path) -> None:
+    """The same for an ``x-link``: ext_01's ``$defs.relies`` carries it, only ext_02's cache item refers to it."""
+    edit(host, SCHEMA_PLACE, lambda schema: schema.setdefault("$defs", {}).__setitem__("relies", _RELIES_ON["properties"]["relies_on"]))
+    add_second(host, second_schema(relies_on={"$ref": "vc:ext-01-database#/$defs/relies"}), {**_CACHE, "relies_on": ["tp-does-not-exist"]})
+    graph = graph_of(host)
+    assert ("relies_on", "tp-does-not-exist") in [(link.field, link.target) for link in graph.by_id["cache-reset-attempts"].links]

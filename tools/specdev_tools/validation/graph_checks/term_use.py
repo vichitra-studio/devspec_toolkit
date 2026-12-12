@@ -41,8 +41,14 @@ def _user_texts(graph: Graph) -> list[str]:
 
 
 def check_term_use(ctx: GraphCheckContext, mode: Mode) -> list[SpecError]:
-    """E741 for each term (not ``not_applicable``) whose current label no user holds; in step then id order."""
+    """E741 for each term (not ``not_applicable``) whose current label no user holds; in step then id order.
+
+    None while a spec file cannot be read (``graph.load_errors``): the user of a term may be in that file, whose finding
+    is the one cause (RR4 #7).
+    """
     graph = ctx.graph
+    if graph.load_errors:
+        return []
     terms = sorted((node for node in graph.gated_nodes() if node.kind == TERM_KIND), key=graph.shape.order_key)
     texts = _user_texts(graph) if terms else []
     findings: list[SpecError] = []

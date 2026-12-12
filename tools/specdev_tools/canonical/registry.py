@@ -10,6 +10,7 @@ from typing import Any
 
 from ..core.errors import SpecError, make_error
 from ..graph.contract import normalise_text
+from ..graph.gitview import relative_path
 
 
 @dataclass(frozen=True)
@@ -409,7 +410,7 @@ def canon_file_name(path: Path, root: Path) -> str:
     """*path*, a file of a canon folder under *root*, as a message names it: relative to *root*, the folder that holds
     the canon folder (the spec folder for the project canon, the toolkit for its core canon), so that no absolute path of
     the host is printed (DEVSPEC-345, RR3 #5)."""
-    return Path(os.path.relpath(os.path.realpath(path), os.path.realpath(root))).as_posix()
+    return relative_path(root, path)
 
 
 def read_json_file(path: Path, load_errors: list[SpecError], error_kind: str, root: Path) -> dict[str, Any] | None:
