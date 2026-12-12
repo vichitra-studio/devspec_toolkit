@@ -12,14 +12,19 @@ The host is ``tests/fixtures/extension_example`` over the worked example, commit
 """
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import shutil
+import subprocess
+import sys
 from pathlib import Path
+from collections.abc import Iterator
 from typing import Any, Callable
 
 import pytest
 
-from integration._extension_life import edit, example_host, read, specdev
+from integration._extension_life import ROOT, edit, example_host, read, specdev
 from unit.graph._extension import DATA_PLACE, MANIFEST, SCHEMA_PLACE, SECOND_DATA_PLACE, SECOND_SCHEMA_PLACE, STEP_13, TABLES_POINTER, datastores, tables
 
 Change = Callable[[dict[str, Any]], Any]
@@ -299,3 +304,71 @@ def test_a_chain_of_refs_one_hop_past_the_limit_is_one_finding_on_the_schema_fil
     found = _step_13_findings(host)
     assert [(finding["code"], finding.get("file")) for finding in found] == [("E520", SCHEMA_PLACE)], found
     assert f'has "$ref"s that go through more than {MAX_HOPS} schemas in a row' in found[0]["message"], found
+
+
+# --- RR3 final #7 (the lead's ruling): a walk may follow more hops than the chain counts; it never crashes -------------
+
+NOT_CHECKED = "the extension schemas of the spec folder (extensions/*.schema.json) were not checked in this call"
+
+
+def _ring_entered_twice(levels: int) -> Change:
+    """The reviewer's ring1, extended: a ring ``r0..r98`` (each links to the next under *levels* of ``properties``),
+    entered from the table item at ``r0`` and from the datastore item through ``p0..p97`` at ``r98``.  The chain counts
+    99 hops (a schema already on it ends it); the graph's walk follows about 197, *levels* deeper each."""
+    def change(schema: dict[str, Any]) -> None:
+        defs = schema.setdefault("$defs", {})
+        for index in range(99):
+            link: Any = {"$ref": f"#/$defs/r{(index + 1) % 99}"}
+            for level in range(levels):
+                link = {"type": "object", "properties": {f"l{level}": link}}
+            defs[f"r{index}"] = {"type": "object", "properties": {"n": link}}
+        for index in range(98):
+            defs[f"p{index}"] = {"allOf": [{"$ref": f"#/$defs/p{index + 1}" if index < 97 else "#/$defs/r98"}]}
+        tables(schema)["items"].setdefault("allOf", []).append({"$ref": "#/$defs/r0"})
+        datastores(schema)["items"].setdefault("allOf", []).append({"$ref": "#/$defs/p0"})
+    return change
+
+
+COMMAND_FRAMES = 990
+"""The frames a command has above ``cli.main``: the interpreter's default limit of 1000, less the few of ``python -m``."""
+
+
+@contextlib.contextmanager
+def _a_command_s_stack() -> Iterator[None]:
+    """The stack of a command, whatever ran before in this process: ``COMMAND_FRAMES`` frames from here.
+
+    Building a ``celpy.Environment`` sets the process's limit to 2500 (``validation/invariants.py`` builds one when it is
+    imported), so after any test that imported it the limit is not a command's.  The module is imported first, so the
+    limit set here holds for the whole block.
+    """
+    import specdev_tools.validation.invariants  # noqa: F401  (its import is what changes the limit)
+
+    frame, depth = sys._getframe(), 0
+    while frame is not None:
+        frame, depth = frame.f_back, depth + 1
+    before = sys.getrecursionlimit()
+    sys.setrecursionlimit(depth + COMMAND_FRAMES)
+    try:
+        yield
+    finally:
+        sys.setrecursionlimit(before)
+
+
+def test_a_walk_that_needs_more_stack_than_a_command_has_is_one_refusal_never_a_crash(host: Path) -> None:
+    """Within both stated bounds, the walk of the kinds of this file needs more frames than a command has: in process
+    and as a command of its own, ``spec-check`` gives the one E520 of a folder not checked, and no RecursionError."""
+    edit(_schema(host), _ring_entered_twice(2))
+    with _a_command_s_stack():
+        done = specdev(host, "spec-check", str(host / "spec"), "--json")
+        findings = _all_findings(host)
+    assert "Traceback" not in done.text and "ecursion" not in done.text, done.text[-2000:]
+    assert [finding["message"][: len(NOT_CHECKED)] for finding in findings if finding["code"] == "E520"] == [NOT_CHECKED]
+    flags = ["--repo-root", str(ROOT), "--spec-root", str(host / "spec"), "--git-root", str(host)]
+    run = subprocess.run(
+        [sys.executable, "-m", "specdev_tools.cli", "spec-check", str(host / "spec"), "--json", *flags],
+        capture_output=True, text=True, cwd=host, env={**os.environ, "PYTHONPATH": str(ROOT / "tools")}, check=False,
+    )
+    assert "Traceback" not in run.stdout + run.stderr and "ecursion" not in run.stdout + run.stderr, run.stderr[-2000:]
+    report = json.loads(run.stdout)
+    found = [finding for check in report["checks"].values() for finding in check.get("findings", []) if finding["code"] == "E520"]
+    assert [finding["message"][: len(NOT_CHECKED)] for finding in found] == [NOT_CHECKED], found

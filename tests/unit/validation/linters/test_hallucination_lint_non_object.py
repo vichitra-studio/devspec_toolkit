@@ -29,11 +29,10 @@ def test_validate_all_gives_the_07_that_is_no_object_its_one_finding_and_does_no
     shutil.copytree(EXAMPLE_SPEC, spec)
     (spec / "07_nfrs.json").write_text(text, encoding="utf-8")
     found = validate_dir(str(ROOT), str(spec), spec_root=str(spec))
-    # Its one finding, and the lint's note that it skipped the NFR check (as for a file that is no JSON); no linter
-    # reads it as a step file.
+    # Its one finding: the lint skips the NFR check without a note, since the file is there and the file validator
+    # reports it (RR3 #8: no "07_nfrs.json_absent" for a file that is present); no linter reads it as a step file.
     assert [error.message for error in found if "07_nfrs.json" in error.message] == [
         f"07_nfrs.json: invalid_document_root_type expected=object got={type(json.loads(text)).__name__}",
-        "GRACEFUL_SKIP nfr_refs 07_nfrs.json_absent",
     ]
 
 
@@ -44,8 +43,8 @@ def test_the_lint_skips_the_nfr_check_when_07_cannot_be_read_as_a_list_of_nfrs(t
     (spec / "07_nfrs.json").write_text(text, encoding="utf-8")
     (spec / "09_impl_plan.json").write_text(json.dumps({"nfr_refs": ["nfr-anything"]}), encoding="utf-8")
     messages = [error.message for error in lint_hallucinations(str(spec), repo_root=str(ROOT))]
-    assert "GRACEFUL_SKIP nfr_refs 07_nfrs.json_absent" in messages
-    assert not [message for message in messages if "UNRESOLVED_NFR_REF" in message]
+    # skipped in silence: the file is present, and the file validator reports what is wrong with it (RR3 #8)
+    assert not [message for message in messages if "GRACEFUL_SKIP nfr_refs" in message or "UNRESOLVED_NFR_REF" in message], messages
 
 
 @pytest.mark.parametrize("text", ("[]", '"npm"'))
@@ -58,4 +57,5 @@ def test_a_command_prefix_allowlist_that_is_no_object_warns_and_keeps_the_defaul
     stderr = io.StringIO()
     with redirect_stderr(stderr):
         lint_hallucinations(str(spec), repo_root=str(tmp_path), project_canon_dir=str(canon))
-    assert str(allowlist) in stderr.getvalue()
+    assert "warning: hallucination-lint ignored canon/command_prefixes.json: it must be a JSON object" in stderr.getvalue()
+    assert str(allowlist) not in stderr.getvalue()  # named relative to the spec folder (RR3 #5)

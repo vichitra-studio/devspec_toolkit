@@ -56,6 +56,7 @@ from typing import Any
 from ..core.entry_key_registry import REGISTRY_FILENAME, parse_array_path, is_glob_key, iter_nodes, match_glob_key
 from ..core.errors import SpecError
 from ..core.host_schemas import HOST_URI_RE
+from ..core.loaders import read_json_object
 
 _SENTINEL_KEYS = frozenset({"canonical_refs_used", "canonical_proposals"})
 
@@ -181,10 +182,10 @@ def _check_drift(
             continue
 
         for live_name, spec_file_path in _live_files(spec_root, basename):
-            try:
-                with open(spec_file_path, "r", encoding="utf-8") as fh:
-                    data = json.load(fh)
-            except (json.JSONDecodeError, OSError):
+            # A file that cannot be read, or whose top level is no object, is skipped: its one finding is the file
+            # validator's, as for the other lints (1.2.0 rule D4; RR3 #8).
+            data = read_json_object(spec_file_path)
+            if data is None:
                 continue
 
             for arr in arrays:
@@ -307,13 +308,6 @@ def _check_array_entry(
     array_key = entry["array_path"].lstrip(".")
     id_field = entry.get("id_field", "")
     full_display = f"{display_prefix}{entry['array_path']}"
-    if is_root and not isinstance(container, dict):
-        errs.append(_drift(
-            basename,
-            f"'{basename}': array_path '{full_display}' exists but the file's top level is not an object "
-            f"(got {type(container).__name__}).",
-        ))
-        return
     if not isinstance(container, dict) or array_key not in container:
         # An absent collection is never drift, at any level: it may be OPTIONAL per
         # schema (a root ``constraints``, a roadmap task's ``acceptance_criteria``).

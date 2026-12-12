@@ -363,10 +363,18 @@ class TestR003Drift:
         assert [e.code for e in errs if e.code == "E622"] == ["E622"]
 
     def test_non_object_top_level_is_drift(self) -> None:
-        """A file whose top level is a list is E622 for a plain-name root (as on main)."""
-        registry = self._minimal_registry_with(".functional_requirements", "fr_id")
-        errs = self._run(registry, {"04_fr_list.json": []})
-        assert "E622" in [e.code for e in errs], errs
+        """A file whose top level is no object is not E622, for a plain-name or a wide root path.
+
+        Its one finding is the file validator's ``invalid_document_root_type``: under the 1.2.0 rule D4, what a file
+        lacks or holds in the wrong shape at its top level belongs to schema validation, which ``spec-check`` runs beside
+        this check, and the other lints skip such a file too (RR3 #8; on main this was E622, a second finding for the
+        same fault).
+        """
+        for array_path in (".functional_requirements", ".groups.functional_requirements"):
+            registry = self._minimal_registry_with(array_path, "fr_id")
+            for top in ([], "x", 3):
+                errs = self._run(registry, {"04_fr_list.json": top})
+                assert "E622" not in [e.code for e in errs], (array_path, top, errs)
 
     def test_array_path_rename_is_not_drift_when_old_key_is_absent(self) -> None:
         """A renamed key reads as an absent collection; the schema check owns that signal."""

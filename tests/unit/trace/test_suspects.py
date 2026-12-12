@@ -174,6 +174,25 @@ def test_a_removed_link_leaves_an_orphan_entry_not_a_missing_one(example: Exampl
     assert orphan.key == ("scope-password-reset", "derives_from", "need-fewer-reset-tickets")
 
 
+@pytest.mark.parametrize("text", ["[]", "{"])
+def test_the_entries_of_a_file_that_cannot_be_read_are_not_orphans(example: Example, text: str) -> None:
+    """A spec file that cannot be read gives no nodes, so its links are not in the graph; its holders' entries are not
+    called gone (no E762 advising ``attest --prune``, which refuses then anyway).  The file's one finding is its E520
+    (RR3 #8).  An entry whose holder is in a readable file is still an orphan when its link is gone."""
+    in_07 = {node.id for node in example.graph().nodes if node.file == "07_nfrs.json"}
+    assert {entry.source for entry in example.lock().entries} & in_07, "the probe needs entries held in 07"
+    (example.spec / "07_nfrs.json").write_text(text, encoding="utf-8")
+    graph = example.graph()
+    assert graph.load_errors
+    assert orphan_entries(graph, example.lock()) == []
+    _errors, context = run_spec_check_json(str(ROOT), str(example.spec), git_root=str(example.host))
+    assert [finding for finding in context["checks"]["trace-lock"].get("findings", []) if finding["code"] == "E762"] == []
+    example.edit_item("scope-password-reset", lambda item: item["derives_from"].remove("need-fewer-reset-tickets"))
+    assert [entry.key for entry in orphan_entries(example.graph(), example.lock())] == [
+        ("scope-password-reset", "derives_from", "need-fewer-reset-tickets")
+    ]
+
+
 def test_an_entry_naming_an_alias_is_not_an_orphan(example: Example) -> None:
     graph = example.graph()
     graph.alias_index["need-old-name"] = "need-fewer-reset-tickets"

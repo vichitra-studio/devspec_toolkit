@@ -21,6 +21,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
+from pathlib import Path
 from typing import Any
 
 from specdev_tools.core.constants import TRACE_LOCK_FILENAME, resolve_extras_path
@@ -107,7 +108,7 @@ def _conflict_message(path: str) -> str:
     spec_dir = shlex.quote(os.path.dirname(os.path.dirname(path)))
     quoted = shlex.quote(path)
     return (
-        f"holds git merge conflict markers ({CONFLICT_MARKER}). Repair, from the repository root, with three commands in "
+        f"holds git merge conflict markers ({CONFLICT_MARKER}). Repair, from the folder that holds the spec folder, with three commands in "
         f"this order: `specdev lock install-driver --driver-command \"<path to specdev> lock merge\" --spec-root {spec_dir}` "
         f"(routes the lock to the merge driver and sets the driver; safe to run again), `git checkout -m -- {quoted}` "
         f"(merges again with the driver and writes the merged file, but git still lists the path as unmerged), "
@@ -194,16 +195,33 @@ def read_lock(spec_dir: str) -> Lock:
     its place, no permission).
     """
     path = lock_path(spec_dir)
+    # No absolute path of the host in the finding (RR3 #5): the message names the lock from the folder that holds the
+    # spec folder, where its repair commands run (``spec/extras/trace.lock.json``); its file is relative to the spec
+    # folder, as the file of every finding is.
+    in_spec = _in_spec(path, spec_dir)
+    named = f"{os.path.basename(os.path.abspath(spec_dir))}/{in_spec}"
     try:
         with open(path, encoding="utf-8") as handle:
             text = handle.read()
+        return parse_lock(text, named)
     except FileNotFoundError:
         return Lock()
     except UnicodeDecodeError as error:
-        raise _malformed(path, f"not valid UTF-8 ({error})") from None
+        raise _relative_file(_malformed(named, f"not valid UTF-8 ({error})"), in_spec) from None
     except OSError as error:
-        raise _malformed(path, f"cannot be read ({error.strerror or error})") from None
-    return parse_lock(text, path)
+        raise _relative_file(_malformed(named, f"cannot be read ({error.strerror or error})"), in_spec) from None
+    except LockError as error:
+        raise _relative_file(error, in_spec) from None
+
+
+def _in_spec(path: str, spec_dir: str) -> str:
+    """*path* relative to the spec folder *spec_dir*, both read through symlinks, ``/``-separated."""
+    return Path(os.path.relpath(os.path.realpath(path), os.path.realpath(spec_dir))).as_posix()
+
+
+def _relative_file(error: LockError, in_spec: str) -> LockError:
+    """*error* with its file *in_spec*, relative to the spec folder."""
+    return LockError(replace(error.error, file=in_spec))
 
 
 def _entry_line(entry: LockEntry) -> str:

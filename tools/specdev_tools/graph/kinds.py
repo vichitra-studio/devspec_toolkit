@@ -47,6 +47,14 @@ class HostKindsRefused(KindRegistryError):
         self.issues = tuple(issues)
 
 
+class HostKindsNotChecked(HostKindsRefused):
+    """The extension schemas of ONE spec folder were not checked in this call: the caller left too little of the stack.
+
+    It says nothing of the schemas (nothing in them was found wrong), so no cache remembers it and a reader of an old
+    tree says the tree was not checked, not that it is refused (``gitview.refused_tree``).
+    """
+
+
 @dataclass(frozen=True)
 class LinkDecl:
     """One ``x-link`` field of a kind: ``kinds`` holds concrete kind names (``"*"`` already expanded)."""

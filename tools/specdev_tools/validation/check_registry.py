@@ -164,6 +164,7 @@ class CheckContext:
                     self.repo_root,
                     project_canon_dir=self.project_canon_dir,
                     require_manifest_schema_registration=True,
+                    name_root=self.project_root,
                 )
             )
         )

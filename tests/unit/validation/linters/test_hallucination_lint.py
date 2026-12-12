@@ -838,8 +838,10 @@ class CommandRefBypassAndProjectAllowlistTests(unittest.TestCase):
                 f"npm must remain allowed when project allowlist is malformed; got: {[e.message for e in errs]}",
             )
             stderr_text = stderr_buf.getvalue()
-            self.assertIn(str(cfg), stderr_text,
+            # The file is named relative to the spec folder, never by its absolute path (RR3 #5).
+            self.assertIn("canon/command_prefixes.json", stderr_text,
                 "loader must surface a stderr warning naming the malformed file")
+            self.assertNotIn(str(root), stderr_text)
             self.assertIn("JSONDecodeError", stderr_text,
                 "loader must name the underlying error type for diagnosability")
 
@@ -866,7 +868,8 @@ class CommandRefBypassAndProjectAllowlistTests(unittest.TestCase):
                 )
             self.assertEqual(self._e530_for_prefix(errs, "npm"), [])
             stderr_text = stderr_buf.getvalue()
-            self.assertIn(str(cfg), stderr_text)
+            self.assertIn("canon/command_prefixes.json", stderr_text)  # relative to the spec folder (RR3 #5)
+            self.assertNotIn(str(root), stderr_text)
             self.assertIn("allowed_prefixes", stderr_text)
 
     def test_description_key_in_allowlist_is_not_treated_as_prefix(self):

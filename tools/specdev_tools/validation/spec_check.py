@@ -15,6 +15,8 @@ once on the merge-base tree, is ``validation.step_gate_run``.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import sys
 from collections import OrderedDict
@@ -447,9 +449,12 @@ def run_checks(
     )
     if not quiet:
         warn_ignored_promotions()
-    checks = run_registered_checks(ctx)
-    if merge:
-        checks.update(run_merge_checks(ctx, base_ref))
+    # A quiet run (the baseline tree of the step gate) says nothing on stderr: a check that warns there would name a
+    # file of a temporary tree that is gone when the line is read (RR3 #5).
+    with contextlib.redirect_stderr(io.StringIO()) if quiet else contextlib.nullcontext():
+        checks = run_registered_checks(ctx)
+        if merge:
+            checks.update(run_merge_checks(ctx, base_ref))
     return checks
 
 

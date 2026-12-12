@@ -212,9 +212,15 @@ def refused_schema_text(name: str, reason: str) -> str:
     (the kinds of the file are unknown, so every link to one of them would read as a mistake of the node that holds it).
     The step-13 validator and the graph say it in these words, so the step gate counts it once.
     """
+    data_file = f"{EXTENSIONS_DIR_NAME}/{name[: -len(SCHEMA_SUFFIX)]}{DATA_SUFFIX}"
+    if reason == NO_STACK_LEFT:  # the caller's stack, not the file: nothing to correct
+        return (
+            f"Extension schema {EXTENSIONS_DIR_NAME}/{name} was not checked in this call: {_STACK_CAUSE}. Nothing in it "
+            f"was found wrong; in this call its data file {data_file} is not checked and the graph of this spec is not built"
+        )
     return (
         f"Extension schema {EXTENSIONS_DIR_NAME}/{name} {reason}. Until it is corrected, its data file "
-        f"{EXTENSIONS_DIR_NAME}/{name[: -len(SCHEMA_SUFFIX)]}{DATA_SUFFIX} is not checked and the graph of this spec is not built"
+        f"{data_file} is not checked and the graph of this spec is not built"
     )
 
 
@@ -353,7 +359,7 @@ def _scan(folder: str, schema_files: tuple[str, ...]) -> dict[str, tuple[Any, st
     The references (``_Refs``) are read for a schema file named for an extension whose document can serve as a
     schema; ``None`` for any other.  The stat signature is taken before the read and the result is remembered only
     if it is unchanged after it, so a file rewritten during the read is never remembered under its new signature with
-    the old content.
+    the old content; and only if no file got ``NO_STACK_LEFT``, which tells of the caller's stack, not of the file.
     """
     key = os.path.realpath(folder)
     before = _signature(folder, schema_files)
@@ -362,7 +368,7 @@ def _scan(folder: str, schema_files: tuple[str, ...]) -> dict[str, tuple[Any, st
     if entry is not None and entry[0] == before:
         return entry[1]
     documents = {name: _with_refs(name, *_read_schema(os.path.join(folder, name))) for name in schema_files}
-    if _signature(folder, schema_files) == before:
+    if _signature(folder, schema_files) == before and all(reason != NO_STACK_LEFT for _document, reason, _refs in documents.values()):
         with _LOCK:
             if len(_SCANS) >= _SCAN_LIMIT and key not in _SCANS:
                 _SCANS.clear()
@@ -389,19 +395,23 @@ the walks of the kinds and of the references) recurse no deeper than it allows. 
 apart, by ``MAX_HOPS``.  Measured under the default stack of 1000 frames, with ``spec-check``, ``validate-all`` and
 ``stale`` run inside a test: the costliest nesting, one schema keyword per level (``not``, about eight frames a level in
 the meta-schema check), ends in RecursionError from 117 levels; ``properties`` from about 185; a keyword no reader walks
-still reads at 300.  At 100 the read holds for a caller up to about 190 frames deep; a deeper caller gets a refusal of
-its own from the meta-schema check (``_NO_STACK_LEFT``), never a raised error.  100 holds 40 levels of ``allOf`` at an
+still reads at 300.  At 100 the read holds for a caller up to about 190 frames deep.  A deeper caller gets a refusal
+that names that cause, not a raised error, from the two readers that guard it: the meta-schema check here
+(``NO_STACK_LEFT``) and the walk of the kinds (``graph.host_kinds._walked``, which holds the graph's walk too).  The
+other readers (the validation of a data file, ``json schema``) do not guard it.  100 holds 40 levels of ``allOf`` at an
 item (two levels of the file each)."""
 MAX_HOPS = 100
-"""The ``$ref`` keywords a walk of an extension schema may follow in a row (``_ref_chain``): each hop is a few frames of the
-walk of the kinds, on top of the nesting.  Measured as ``MAX_DEPTH`` was, with a file at ``MAX_DEPTH`` whose chain ends
-in a nest the walk of the kinds follows (three frames a level, its worst case): ``spec-check``, ``validate-all``,
-``stale``, ``node show`` and ``trace --recipe`` end in RecursionError from about 175 hops inside a test and 190 as a
-command; 100 keeps that margin and holds a right chain of 40."""
-_NO_STACK_LEFT = (
-    "could not be checked here: checking it needs more of the stack than this call has left "
-    f"(its nesting is within the {MAX_DEPTH} levels the toolkit follows)"
-)
+"""The ``$ref`` hops through distinct schemas a chain of an extension schema may have (``_ref_chain`` says what it counts):
+each hop is a few frames of the walk of the kinds, on top of the nesting.  Measured as ``MAX_DEPTH`` was, with a file at
+``MAX_DEPTH`` whose chain ends in a nest the walk of the kinds follows (three frames a level, its worst case):
+``spec-check``, ``validate-all``, ``stale``, ``node show`` and ``trace --recipe`` ended in RecursionError from about 175
+hops inside a test and 190 as a command; 100 keeps that margin and holds a right chain of 40.  The walks may follow more
+hops than the chain counts (a ring entered at two places); a walk that then needs more of the stack than its caller has
+is refused as not checked in that call (``graph.host_kinds._walked``), never a crash."""
+_STACK_CAUSE = f"checking it needs more of the stack than this call has left (its nesting is within the {MAX_DEPTH} levels the toolkit follows)"
+NO_STACK_LEFT = f"could not be checked here: {_STACK_CAUSE}"
+"""The reason of a file the toolkit could not check in this call (its caller is deep in the stack), not a mistake of
+the file: ``refused_schema_text`` gives it a frame of its own, and ``_scan`` never remembers it."""
 _TOO_DEEP = f"is nested too deep to be read: its objects and arrays go down more than the {MAX_DEPTH} levels the toolkit follows"
 
 
@@ -447,7 +457,7 @@ def _read_schema(path: str) -> tuple[Any, str | None]:
         where = "/".join(str(part) for part in error.absolute_path)
         return document, f"is not a valid JSON Schema: {error.message}" + (f" (at /{where})" if where else "")
     except RecursionError:  # a file within MAX_DEPTH, read by a caller with too few frames left for the check
-        return None, _NO_STACK_LEFT
+        return None, NO_STACK_LEFT
     return document, None
 
 
@@ -537,10 +547,19 @@ def _held(value: Any, pointer: str, base: str) -> Iterator[tuple[str, str, dict[
 
 
 IN_PLACE = ("allOf", "anyOf", "oneOf", "not", "if", "then", "else", "dependentSchemas")
-"""The keywords that apply a schema to the value itself, not to a property or an item of it: the one list of them.  An
-item reached through these (or through ``$ref``) is still the item, so its properties are links of the node (the lint,
-the walk of the kinds and the graph read them alike); a definition that reaches itself through these and ``$ref``
-alone is never judged (``_self_reference``)."""
+"""The keywords that apply a schema to the value itself, not to a property or an item of it: the one list of them, for
+what must be checked wherever it stands (references, loops, the chain of hops).  A definition that reaches itself
+through these and ``$ref`` alone is never judged (``_self_reference``)."""
+
+NOT_DESCRIBING = ("not", "if")
+"""The keywords of ``IN_PLACE`` whose schema does not describe the value: ``if`` does not affect validation (2020-12
+§10.2.2.1), and a value valid against ``not`` is invalid against its schema (§10.2.1.4)."""
+
+DESCRIBING = tuple(keyword for keyword in IN_PLACE if keyword not in NOT_DESCRIBING)
+"""The keywords of ``IN_PLACE`` whose schema the value satisfies whenever it applies.  An item reached through these (or
+through ``$ref``) is still the item, so its item schemas and its properties, and the links they declare, are the node's
+(the lint, the walk of the kinds and the graph read them alike); an annotation standing only under ``NOT_DESCRIBING``
+is refused by the lint (RR3 #1)."""
 
 
 def in_place(node: dict[str, Any]) -> Iterator[tuple[str, str, Any]]:
@@ -675,9 +694,14 @@ def _ref_chain(uri: str, documents: Mapping[str, Any]) -> str | None:
     *documents* maps a URI to its document: *uri* alone for the file by itself, every extension schema of the folder
     for a chain that runs on into another file (``_folder_chain``); a schema of the toolkit ends a chain.  A hop is a
     ``$ref`` (or ``$dynamicRef``) anywhere in a schema to a schema of *documents* (``RefReader``); the chain goes on from
-    the ``$ref`` keywords in the schema it reaches.  The longest chain from the top of *uri* is read without recursion;
-    a hop back to a schema already on the chain (a tree, or a loop ``_self_reference`` judges) ends it, as it ends each
-    walk.  The words name the ``$ref`` the longest chain starts from and the other files it runs through.
+    the ``$ref`` keywords in the schema it reaches, through distinct schemas: a hop back to a schema already on the chain
+    (a tree, or a loop ``_self_reference`` judges) ends it.  It is counted without recursion, in one pass from the top
+    of *uri* in document order, and the chain onward from a schema is counted once, where the pass first reaches it
+    (with the schemas then on the chain cut off), and reused.  So it is not the longest path a walk can take: the walks
+    of the kinds may follow more hops (the reviewer's ring1, a ring of 99 entered at two places: 99 counted, about 197
+    followed by the graph's walk); what that costs of the stack is guarded where the walk starts
+    (``graph.host_kinds._walked``).  The words name the ``$ref`` the longest chain counted starts from and the other
+    files it runs through.
     """
     reader = RefReader(documents)
     Best = tuple[int, str, tuple[str, ...]]  # (the hops of the longest chain from a schema, the "$ref" it starts at, the documents it runs through)

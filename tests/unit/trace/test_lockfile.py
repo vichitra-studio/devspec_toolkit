@@ -130,8 +130,11 @@ def test_conflict_markers_reported_with_repair_text(tmp_path: Path) -> None:
     assert "specdev lock install-driver --driver-command" in error.message
     assert error.message.index("install-driver") < error.message.index("git checkout -m") < error.message.index("git add ")
     assert "holds git merge conflict markers" in error.message
-    # the path is in the "trace lock <path>:" prefix and in the two git commands that need it, not in a lead sentence as well
-    assert error.message.count(lock_path(str(tmp_path))) == 3
+    # the path is in the "trace lock <path>:" prefix and in the two git commands that need it, not in a lead sentence as well;
+    # it is named from the folder that holds the spec folder, where the commands run, never by its absolute path (RR3 #5)
+    named = f"{tmp_path.name}/extras/trace.lock.json"
+    assert error.message.count(named) == 3 and str(tmp_path) not in error.message
+    assert f"--spec-root {tmp_path.name}`" in error.message and "from the folder that holds the spec folder" in error.message
 
 
 def test_lock_error_is_a_finding_error(tmp_path: Path) -> None:
@@ -139,7 +142,7 @@ def test_lock_error_is_a_finding_error(tmp_path: Path) -> None:
     with pytest.raises(FindingError) as caught:
         read_lock(str(tmp_path))
     assert caught.value.error.code == "E760"
-    assert caught.value.error.file == lock_path(str(tmp_path))
+    assert caught.value.error.file == "extras/trace.lock.json"  # relative to the spec folder (RR3 #5)
 
 
 def test_duplicate_key_and_bad_hash_rejected(tmp_path: Path) -> None:
@@ -184,7 +187,7 @@ def test_lock_path_that_is_a_folder_is_e760_not_a_traceback(tmp_path: Path) -> N
     with pytest.raises(LockError, match="cannot be read") as caught:
         read_lock(str(tmp_path))
     assert caught.value.error.code == "E760"
-    assert caught.value.error.file == lock_path(str(tmp_path))
+    assert caught.value.error.file == "extras/trace.lock.json"  # relative to the spec folder (RR3 #5)
 
 
 def test_write_lock_creates_missing_extras_dir(tmp_path: Path) -> None:

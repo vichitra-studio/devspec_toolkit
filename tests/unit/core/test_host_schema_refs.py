@@ -633,3 +633,71 @@ def test_a_chain_of_refs_across_two_files_past_the_hop_limit_refuses_the_file_it
         f'has "$ref"s that go through more than {MAX_HOPS} schemas in a row (from the "$ref" at {start}, by way of '
         f"extensions/{SECOND}), more than the toolkit follows"
     )}
+
+
+def test_a_deep_caller_s_refusal_is_not_remembered_for_the_next_caller(tmp_path: Path) -> None:
+    """RR3 final #10 (and the cache behind it): what the stack of one call decided says nothing of the file, so a plain
+    call after it, in the same process and on the same unchanged folder, accepts the file."""
+    deep: Any = {"type": "object"}
+    for _ in range(90):
+        deep = {"not": deep}
+    spec = _spec(tmp_path / "spec", lambda schema: schema.setdefault("$defs", {}).update(deep=deep))
+    assert SCHEMA_NAME in _with_frames_left(300, lambda: _found(spec)).refused
+    found = _found(spec)
+    assert list(found.accepted) == [URI] and found.refused == {}, found.refused
+
+
+def test_the_deep_stack_refusal_has_a_frame_of_its_own_that_asks_no_correction() -> None:
+    """RR3 final #10: the cause is the caller, so the one finding says the file was not checked in this call and why,
+    and nothing about correcting it."""
+    from specdev_tools.core.host_schemas import NO_STACK_LEFT, refused_schema_text
+
+    said = refused_schema_text(SCHEMA_NAME, NO_STACK_LEFT)
+    assert said == (
+        f"Extension schema extensions/{SCHEMA_NAME} was not checked in this call: checking it needs more of the stack than "
+        "this call has left (its nesting is within the 100 levels the toolkit follows). Nothing in it was found wrong; in "
+        "this call its data file extensions/ext_01_database.json is not checked and the graph of this spec is not built"
+    )
+
+
+def test_a_caller_deep_in_the_stack_gets_the_refusal_of_the_kind_walk_not_a_raised_error(tmp_path: Path) -> None:
+    """RR3 final #6: a file of 100 hops passes the folder check with 300 frames left, and the walk of its kinds then
+    needs more; that walk is refused in the words of its own cause (one E520 on the folder, owned by step 13), never
+    raised, and a plain call after it reads the kinds (the refusal says nothing of the files, so it is not remembered)."""
+    from specdev_tools.graph import host_kinds
+    from specdev_tools.graph.kinds import KindRegistryError
+
+    spec = _spec(tmp_path / "spec", _ref_chain(MAX_HOPS))
+    with pytest.raises(KindRegistryError) as refused:
+        _with_frames_left(300, lambda: host_kinds.load_kind_registry(str(ROOT), str(spec)))
+    error = refused.value.error
+    assert (error.code, error.file, error.owner) == ("E520", "extensions", "step:13")
+    assert error.message == (
+        "the extension schemas of the spec folder (extensions/*.schema.json) were not checked in this call: reading the "
+        "node kinds they declare needs more of the stack than this call has left (each is within the 100 levels and the "
+        '100 "$ref"s in a row the toolkit follows). Nothing in them was found wrong; in this call no kind of an extension '
+        "is loaded and the graph of this spec is not built"
+    )
+    assert any(decl.host for file in host_kinds.load_kind_registry(str(ROOT), str(spec)).files for decl in file.kinds)
+
+
+def _ninety_nots(schema: dict[str, Any]) -> None:
+    deep: Any = {"type": "object"}
+    for _ in range(90):
+        deep = {"not": deep}
+    schema.setdefault("$defs", {}).update(deep=deep)
+
+
+@pytest.mark.parametrize("change", [_ninety_nots, _ref_chain(MAX_HOPS)], ids=["folder check", "kind walk"])
+def test_an_old_tree_a_deep_caller_could_not_check_is_said_not_checked_not_refused(tmp_path: Path, change: Change) -> None:
+    """RR3 final #10, for a reader of an old tree: the E708 says the tree was not checked in this call and why, never
+    that the graph refuses its schemas (the folder check's ``NO_STACK_LEFT`` and the kind walk's alike)."""
+    from specdev_tools.graph.gitview import GitViewError, graph_of_tree
+
+    spec = _spec(tmp_path / "spec", change)
+    with pytest.raises(GitViewError) as raised:
+        _with_frames_left(300, lambda: graph_of_tree("main", str(spec), str(ROOT)))
+    assert (raised.value.error.code, raised.value.error.message) == ("E708", (
+        "the tree at ref 'main' cannot be read in this call: its extension schemas were not checked, since checking them "
+        "needs more of the stack than this call has left; nothing in them was found wrong"
+    ))

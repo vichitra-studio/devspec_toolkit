@@ -96,10 +96,11 @@ def _relative(root: str, path: str) -> str:
 def _unreadable(root: str, error: AmbiguityReadError) -> SpecError:
     """The E520 of a file the reader cannot read; its owner is the step of that file (``step_for_file`` by name)."""
     step = step_for_file(error.path, None)
+    named = _relative(root, error.path)  # as the finding's file: no absolute path of the host (RR3 #5)
     return make_error(
         "E520",
-        f"cannot read {error.path}: {error.reason}",
-        file=_relative(root, error.path),
+        f"cannot read {named}: {error.reason}",
+        file=named,
         owner=STEP_PREFIX + step if step else None,
     )
 

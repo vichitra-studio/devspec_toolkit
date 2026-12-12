@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from specdev_tools.core.constants import SEED_MANIFEST_FILE
-from specdev_tools.core.host_schemas import in_place
+from specdev_tools.core.host_schemas import DESCRIBING, in_place
 from specdev_tools.registry.annotations import (
     AnnotationDecls,
     SchemaReader,
@@ -205,6 +205,10 @@ class HostWalk:
     walked for the same kind is not entered a second time, so a cycle that carries no ``x-node`` adds nothing.  An
     ``x-node`` reached again from inside its own items is a kind nested in itself, which a tree of entries cannot hold:
     it is not entered either and its value is kept in ``nested_in_itself`` for the caller to refuse.
+
+    A schema node is walked once for each place it is reached at (its scope, its path and the property it is): what a
+    walk adds (an entry, a link) depends on those alone, so a definition that many paths reach through ``$ref`` (a chain
+    of diamonds) is walked once there, not once per path (DEVSPEC-365).
     """
 
     def __init__(self, refs: SchemaRefs, reader: SchemaReader):
@@ -214,6 +218,7 @@ class HostWalk:
         self.nested_in_itself: list[dict] = []
         self._seen: set[tuple[int, int, str]] = set()
         self._active: set[tuple[int, int]] = set()
+        self._walked: set[tuple[int, int, str, str | None, str]] = set()
         self._recording: list[int] = []
 
     def run(self, uri: str) -> list[ScanNode]:
@@ -232,9 +237,11 @@ class HostWalk:
     ) -> None:
         if not isinstance(node, dict):
             return
+        place = (id(node), id(scope), rel, fname, uri)
         guard = (id(node), id(scope))  # not the path: it grows on each turn of a cycle
-        if guard in self._active:
+        if place in self._walked or guard in self._active:
             return
+        self._walked.add(place)
         self._active.add(guard)
         try:
             self._visit_inner(node, uri, rel, scope, fname)
@@ -262,8 +269,9 @@ class HostWalk:
             hit = self.refs.resolve(ref, uri, node)  # the holder gives the base its nested "$id" sets
             if hit is not None:
                 self._visit(hit[0], hit[1], rel, scope, fname)
-        for _keyword, _pointer, branch in in_place(node):
-            self._visit(branch, uri, rel, scope, None)
+        for keyword, _pointer, branch in in_place(node):
+            if keyword in DESCRIBING:  # not under "not" or "if": they describe no value (RR3 #1; the lint refuses what stands only there)
+                self._visit(branch, uri, rel, scope, None)
         props = node.get("properties")
         if isinstance(props, dict):
             for name, sub in props.items():

@@ -27,7 +27,7 @@ from ..core.schema_validate import (
     SchemaRuntimeError,
 )
 from ..canonical.integrity import validate_canonical_integrity, validate_canonical_integrity_file
-from ..canonical.lint import lint_canon_dirs
+from ..canonical.lint import is_checked_by_the_canon_lint, lint_canon_dirs
 from .dependency_order_lint import lint_dependency_order
 from .extraction_intent_check import check_extraction_intent
 from .hallucination_lint import lint_hallucinations
@@ -38,7 +38,7 @@ from ..generation.prompt_schema_sync import run_prompt_schema_sync
 from ..core.config import get_config, reset_config
 from ..core.errors import ERROR_CODES, PROMOTABLE_PAIRS, SpecError, make_error
 from ..core.host_schemas import (
-    SCHEMA_SUFFIX, is_file_of_the_folder, project_canon_of_file, schema_uri_problem, spec_root_for,
+    PROJECT_CANON_DIR_NAME, SCHEMA_SUFFIX, is_file_of_the_folder, project_canon_of_file, schema_uri_problem, spec_root_for,
 )
 from ..core.loaders import iter_spec_artifacts, load_json_artifact
 from ..core.registry import get_shared_registry
@@ -137,6 +137,8 @@ def validate_file(
         return []  # in a walk of the folder the manifest's entry says the move of this file (DEVSPEC-340), once
     if schema_spec_root is not None and has_no_schema_file(schema_spec_root, path):
         return []  # in a walk of the folder the manifest's entry says its schema file is missing, once
+    if schema_spec_root is not None and is_checked_by_the_canon_lint(os.path.join(schema_spec_root, PROJECT_CANON_DIR_NAME), path):
+        return []  # in a walk of the folder the canon lint, which checks this file against its schema, says what is wrong, once
     try:
         with open(path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -282,6 +284,7 @@ def validate_dir(repo_root: str, spec_dir: str, project_canon_dir: str | None = 
                 repo_root,
                 project_canon_dir=project_canon_dir,
                 require_manifest_schema_registration=True,
+                name_root=host_root_of(known_root, git_root),
             )
         )
     )

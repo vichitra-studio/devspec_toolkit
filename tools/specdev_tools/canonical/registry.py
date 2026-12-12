@@ -243,7 +243,7 @@ def _version_matches(actual: str, expected: str) -> bool:
 def _load_merged_manifest(root: Path, canon_dir: str) -> tuple[dict[str, Any] | None, list[SpecError]]:
     load_errors: list[SpecError] = []
     manifest_path = root / canon_dir / "manifest.json"
-    manifest = read_json_file(manifest_path, load_errors, "invalid_manifest") if manifest_path.exists() else None
+    manifest = read_json_file(manifest_path, load_errors, "invalid_manifest", root) if manifest_path.exists() else None
     modular = load_modular_manifest(root / canon_dir, load_errors)
     if manifest is None and modular is None:
         combined = None
@@ -273,7 +273,7 @@ def _load_examples_manifests(canon_root: Path, load_errors: list[SpecError]) -> 
     found_any = False
 
     for example_file in sorted(examples_dir.glob("*.json")):
-        doc = read_json_file(example_file, load_errors, "invalid_examples_file")
+        doc = read_json_file(example_file, load_errors, "invalid_examples_file", canon_root.parent)
         if not isinstance(doc, dict):
             continue
         raw_entries = doc.get("entries")
@@ -300,19 +300,19 @@ def _load_examples_manifests(canon_root: Path, load_errors: list[SpecError]) -> 
 
 def load_modular_manifest(canon_root: Path, load_errors: list[SpecError]) -> dict[str, Any] | None:
     aliases_path = canon_root / "aliases.json"
-    aliases_doc = read_json_file(aliases_path, load_errors, "invalid_aliases") if aliases_path.exists() else None
+    aliases_doc = read_json_file(aliases_path, load_errors, "invalid_aliases", canon_root.parent) if aliases_path.exists() else None
 
     kinds_dir = canon_root / "kinds"
     kind_docs: list[tuple[Path, dict[str, Any]]] = []
     if kinds_dir.exists() and kinds_dir.is_dir():
         for kind_file in sorted(kinds_dir.glob("*.json")):
-            kind_doc = read_json_file(kind_file, load_errors, "invalid_kind_file")
+            kind_doc = read_json_file(kind_file, load_errors, "invalid_kind_file", canon_root.parent)
             if isinstance(kind_doc, dict):
                 kind_docs.append((kind_file, kind_doc))
 
     if aliases_doc is None and not kind_docs:
         return None
-    return compose_modular_manifest(aliases_doc, aliases_path, kind_docs, load_errors)
+    return compose_modular_manifest(aliases_doc, aliases_path, kind_docs, load_errors, canon_root.parent)
 
 
 def compose_modular_manifest(
@@ -320,8 +320,10 @@ def compose_modular_manifest(
     aliases_path: Path,
     kind_docs: list[tuple[Path, dict[str, Any]]],
     load_errors: list[SpecError],
+    root: Path,
 ) -> dict[str, Any]:
-    """The manifest-shaped view of already-read ``aliases.json`` and ``kinds/*.json`` documents; problems go to *load_errors*."""
+    """The manifest-shaped view of already-read ``aliases.json`` and ``kinds/*.json`` documents; problems go to
+    *load_errors*, each file named from *root* (``canon_file_name``)."""
     entries: list[dict[str, Any]] = []
     registry_version: str | None = None
     for kind_file, kind_doc in kind_docs:
@@ -329,15 +331,15 @@ def compose_modular_manifest(
             registry_version = kind_doc["registry_version"]
         kind = kind_doc.get("kind")
         if not isinstance(kind, str) or not kind:
-            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} missing kind"))
+            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {canon_file_name(kind_file, root)} missing kind"))
             continue
         raw_entries = kind_doc.get("entries")
         if not isinstance(raw_entries, list):
-            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} entries must be an array"))
+            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {canon_file_name(kind_file, root)} entries must be an array"))
             continue
         for idx, raw in enumerate(raw_entries):
             if not isinstance(raw, dict):
-                load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} entries[{idx}] must be an object"))
+                load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {canon_file_name(kind_file, root)} entries[{idx}] must be an object"))
                 continue
             entry = dict(raw)
             entry_kind = entry.get("kind")
@@ -345,7 +347,7 @@ def compose_modular_manifest(
                 entry["kind"] = kind
             elif not isinstance(entry_kind, str) or entry_kind != kind:
                 load_errors.append(
-                    make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {kind_file} entries[{idx}] kind mismatch expected={kind} got={entry_kind}")
+                    make_error("E520", f"UNRESOLVED_INPUT invalid_kind_file {canon_file_name(kind_file, root)} entries[{idx}] kind mismatch expected={kind} got={entry_kind}")
                 )
                 continue
             entries.append(entry)
@@ -356,11 +358,11 @@ def compose_modular_manifest(
             registry_version = aliases_doc["registry_version"]
         raw_aliases = aliases_doc.get("aliases")
         if not isinstance(raw_aliases, list):
-            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_aliases {aliases_path} aliases must be an array"))
+            load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_aliases {canon_file_name(aliases_path, root)} aliases must be an array"))
             raw_aliases = []
         for idx, raw_alias in enumerate(raw_aliases):
             if not isinstance(raw_alias, dict):
-                load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_aliases {aliases_path} aliases[{idx}] must be an object"))
+                load_errors.append(make_error("E520", f"UNRESOLVED_INPUT invalid_aliases {canon_file_name(aliases_path, root)} aliases[{idx}] must be an object"))
                 continue
             aliases.append(raw_alias)
 
@@ -403,15 +405,23 @@ def merge_manifest_data(manifest: dict[str, Any], modular: dict[str, Any]) -> di
     return merged
 
 
-def read_json_file(path: Path, load_errors: list[SpecError], error_kind: str) -> dict[str, Any] | None:
+def canon_file_name(path: Path, root: Path) -> str:
+    """*path*, a file of a canon folder under *root*, as a message names it: relative to *root*, the folder that holds
+    the canon folder (the spec folder for the project canon, the toolkit for its core canon), so that no absolute path of
+    the host is printed (DEVSPEC-345, RR3 #5)."""
+    return Path(os.path.relpath(os.path.realpath(path), os.path.realpath(root))).as_posix()
+
+
+def read_json_file(path: Path, load_errors: list[SpecError], error_kind: str, root: Path) -> dict[str, Any] | None:
+    """The JSON object of the canon file *path*; ``None``, with an E520 that names it from *root*, when it cannot be read."""
     try:
         with path.open("r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, json.JSONDecodeError) as exc:
-        load_errors.append(make_error("E520", f"UNRESOLVED_INPUT {error_kind} {path} {exc}"))
+        load_errors.append(make_error("E520", f"UNRESOLVED_INPUT {error_kind} {canon_file_name(path, root)} {exc}"))
         return None
     if not isinstance(data, dict):
-        load_errors.append(make_error("E520", f"UNRESOLVED_INPUT {error_kind} {path} root must be an object"))
+        load_errors.append(make_error("E520", f"UNRESOLVED_INPUT {error_kind} {canon_file_name(path, root)} root must be an object"))
         return None
     return data
 

@@ -96,3 +96,61 @@ def test_a_bare_relative_ref_of_a_schema_of_another_file_resolves_in_that_file(
     add_second(host, second, {"cache_id": "cache-reset", "name": "Reset cache", "derives_from": ["identity-service"]})
     found = _json_schema(capsys, host, monkeypatch, SECOND_DATA_PLACE, ".caches[0].kept")
     assert found["type"] == "array" and found["description"] == "The y of ext_01.", found
+
+
+# --- RR3 final #2 and #3 -------------------------------------------------------------------------------------------------
+
+
+def _edited(tmp_path: Path, change: Callable[[dict[str, Any]], None]) -> Path:
+    host = extension_host(tmp_path / "host")
+    path = host / "spec" / SCHEMA_PLACE
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    change(schema)
+    path.write_text(json.dumps(schema, indent=2), encoding="utf-8")
+    return host
+
+
+def _item_split_by_allof(schema: dict[str, Any]) -> None:
+    """pdsA: the datastore item is ``dsA = {"$ref": dsB, "allOf": [{aliases}], "unevaluatedProperties": false}``; ``dsB``
+    is the old item without ``aliases`` and without ``additionalProperties``.  2020-12 reads both (§10.2.1.1, §8.2.3.1)."""
+    datastores = schema["properties"]["datastores"]
+    item = datastores["items"]
+    aliases = item["properties"].pop("aliases")
+    item.pop("additionalProperties", None)
+    schema.setdefault("$defs", {}).update(
+        dsB=item, dsA={"$ref": "#/$defs/dsB", "allOf": [{"properties": {"aliases": aliases}}], "unevaluatedProperties": False},
+    )
+    datastores["items"] = {"$ref": "#/$defs/dsA"}
+
+
+def test_json_schema_reads_the_allof_beside_a_ref_at_the_top_of_a_target(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    host = _edited(tmp_path, _item_split_by_allof)
+    assert _json_schema(capsys, host, monkeypatch, DATA_PLACE, ".datastores[0].aliases")["type"] == "array"
+
+
+@pytest.mark.parametrize("how", sorted(INSERTS))
+def test_json_insert_creates_an_absent_array_the_allof_beside_a_ref_declares(capsys: pytest.CaptureFixture[str], tmp_path: Path, how: str) -> None:
+    host = _edited(tmp_path, _item_split_by_allof)
+    data = host / "spec" / DATA_PLACE
+    assert "aliases" not in json.loads(data.read_text(encoding="utf-8"))["datastores"][0]
+    code, out, err = run_split(capsys, *INSERTS[how](host))
+    assert code == 0, out + err
+    assert json.loads(data.read_text(encoding="utf-8"))["datastores"][0]["aliases"] == ["ds-old"]
+
+
+def test_json_schema_follows_the_same_ref_text_under_two_bases(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """p18c: ``#/$defs/a`` of the file names ``{"$ref": INNER}``; under ``INNER``, ``#/$defs/a`` names the tables array."""
+    def change(schema: dict[str, Any]) -> None:
+        store = schema["properties"]["datastores"]["items"]["properties"]
+        schema.setdefault("$defs", {}).update(
+            a={"$ref": INNER}, w={"$id": INNER, "$defs": {"a": store["tables"]}, "$ref": "#/$defs/a"},
+        )
+        store["tables"] = {"$ref": "#/$defs/a"}
+
+    host = _edited(tmp_path, change)
+    found = _json_schema(capsys, host, monkeypatch, DATA_PLACE, ".datastores[0].tables")
+    assert found["type"] == "array" and found["items"] == "object", found

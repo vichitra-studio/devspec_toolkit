@@ -22,7 +22,7 @@ from specdev_tools.core.changelog_parser import compare_versions
 from specdev_tools.core.constants import DEFAULT_BRANCH_CANDIDATES, STAMP_FILE
 from specdev_tools.core.errors import FindingError, make_error
 from specdev_tools.generation.schema_differ import get_user_version
-from specdev_tools.graph.kinds import SEED_KIND, HostKindsRefused
+from specdev_tools.graph.kinds import SEED_KIND, HostKindsNotChecked, HostKindsRefused
 from specdev_tools.graph.model import Graph, Node, collapse_whitespace
 
 GIT_TIMEOUT_SECONDS = 30
@@ -399,7 +399,13 @@ def _stamped_before_node_model(stamp: str | None) -> bool:
 
 
 def refused_tree(ref: str, refused: HostKindsRefused) -> GitViewError:
-    """The E708 of a tree whose own extension schemas the graph refuses: said of *ref*, never of the working tree."""
+    """The E708 of a tree whose own extension schemas the graph refuses, or did not check in this call (``HostKindsNotChecked``): said of *ref*, never of the working tree."""
+    if isinstance(refused, HostKindsNotChecked):
+        return _fail(
+            "E708",
+            f"the tree at ref '{ref}' cannot be read in this call: its extension schemas were not checked, since checking "
+            "them needs more of the stack than this call has left; nothing in them was found wrong",
+        )
     lines = "; ".join(refused.issues)
     return _fail("E708", f"the tree at ref '{ref}' cannot be read: the graph refuses the extension schemas that tree holds, as they are at that ref ({lines})")
 

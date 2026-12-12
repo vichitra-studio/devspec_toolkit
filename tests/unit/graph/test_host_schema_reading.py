@@ -23,7 +23,7 @@ from specdev_tools.graph.host_kinds import host_kinds, load_kind_registry
 from specdev_tools.validation.spec_check import run_spec_check_json
 
 from ..trace._lock_support import ROOT
-from ._extension import DATA_PLACE, PARKED_TABLE, SCHEMA_PLACE, STEP_13, TABLE, datastores, edit, extension_host, graph_of, refusal, spec_of, table, tables
+from ._extension import DATA_PLACE, PARKED_TABLE, SCHEMA_PLACE, STEP_13, TABLE, TABLES_POINTER, datastores, edit, extension_host, graph_of, lines, refusal, spec_of, table, tables
 
 Change = Callable[[dict[str, Any]], None]
 
@@ -100,15 +100,28 @@ def test_a_loop_through_a_keyword_json_schema_does_not_know_is_refused_on_the_sc
     assert 'has the definition "#/x-defs/n", which refers to itself through allOf' in error.message, error.message
 
 
-@pytest.mark.parametrize("keyword", ["anyOf", "dependentSchemas", "not"])
-def test_a_link_under_any_keyword_that_applies_in_place_is_read_by_the_graph(host: Path, keyword: str) -> None:
-    """RR1 #4: the lint gave such a link the kind as its holder, so it was accepted, and the graph read only six of the
-    keywords: under ``dependentSchemas`` or ``not`` the link was dropped.  One list of the keywords serves both."""
-    declared = {"properties": {"relies_on": {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["third-party"], "required": False}}}}
-    placed = {"anyOf": [declared], "dependentSchemas": {"table_id": declared}, "not": declared}[keyword]
+_RELIES_ON = {"properties": {"relies_on": {"type": "array", "items": {"$ref": "vc:core:atoms#kebabId"}, "x-link": {"kinds": ["third-party"], "required": False}}}}
+"""A link field of the table item, declared in a schema that a keyword applies in place."""
+
+_PLACED: dict[str, dict[str, Any]] = {
+    "anyOf": {"anyOf": [_RELIES_ON]},
+    "dependentSchemas": {"dependentSchemas": {"table_id": _RELIES_ON}},
+    "then": {"if": {"required": ["table_id"]}, "then": _RELIES_ON},
+    "else": {"if": {"required": ["no_such_field"]}, "else": _RELIES_ON},
+    "not": {"not": _RELIES_ON},
+    "if": {"if": _RELIES_ON},
+}
+"""The keywords added to the table item, by the keyword that holds the link."""
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "dependentSchemas", "then", "else"])
+def test_a_link_under_a_keyword_that_describes_the_item_is_read_by_the_graph(host: Path, keyword: str) -> None:
+    """RR1 #4: one list of the keywords serves the lint and the graph.  Round 5 (RR3 #1): the list is that of the keywords
+    whose schema the item satisfies whenever it applies (2020-12 §10.2.1, §10.2.2.2, §10.2.2.3); ``not`` and ``if`` are
+    not among them (``test_a_link_or_the_items_under_not_or_if_are_refused_with_one_line_naming_the_keyword``)."""
 
     def change(schema: dict[str, Any]) -> None:
-        tables(schema)["items"][keyword] = placed
+        tables(schema)["items"].update(_PLACED[keyword])
 
     edit(host, SCHEMA_PLACE, change)
     edit(host, DATA_PLACE, lambda document: table(document).__setitem__("relies_on", ["tp-does-not-exist"]))
@@ -150,3 +163,158 @@ def test_an_all_of_whose_branches_disagree_on_items_applies_both_to_each_item(ho
     assert "relies_on" in [declared.field for declared in table_kind.links]
     refused = [(error.code, error.file) for error in run_spec_check_json(str(ROOT), str(spec_of(host)))[0] if "is too long" in error.message]
     assert refused and {file for _code, file in refused} == {DATA_PLACE}, refused
+
+
+def _items_under(keyword: str) -> Change:
+    """Probes ``pn_if`` and ``pn_not`` (RR3 #1): the items of the tables array moved under *keyword* beside the ``x-node``."""
+    def change(schema: dict[str, Any]) -> None:
+        array = tables(schema)
+        array[keyword] = {"items": array.pop("items")}
+
+    return change
+
+
+def _new_findings(base: Path, host: Path) -> set[tuple[str, str | None]]:
+    errors_base, _ = run_spec_check_json(str(ROOT), str(spec_of(base)))
+    errors_host, _ = run_spec_check_json(str(ROOT), str(spec_of(host)))
+    return {(error.code, error.file) for error in errors_host} - {(error.code, error.file) for error in errors_base}
+
+
+_DATA_EDITS: dict[str, Callable[[dict[str, Any]], None]] = {
+    "none": lambda document: None,
+    "pif1, derives_from as a string": lambda document: table(document).__setitem__("derives_from", "fr-password-reset"),
+    "pif2, table_id 7": lambda document: table(document).__setitem__("table_id", 7),
+    "pif3, no table_id": lambda document: table(document).pop("table_id"),
+}
+
+
+@pytest.mark.parametrize("keyword", ["if", "not"])
+@pytest.mark.parametrize("data_edit", sorted(_DATA_EDITS))
+def test_items_standing_only_under_not_or_if_are_refused_with_one_line_on_the_schema_file(tmp_path: Path, keyword: str, data_edit: str) -> None:
+    """RR3 #1 (P0, round-4 regression), the lead's ruling from 2020-12: ``if`` does not affect validation (§10.2.2.1) and a
+    value valid against ``not`` is invalid against its schema (§10.2.1.4), so neither describes the item.  Before: under
+    ``if`` the tables were nodes and their data was never checked (pif1 to pif3 silent); under ``not`` the data file got
+    a dump of the whole array.  Now: one E520 on the schema file, one line, naming the keyword; whatever the data holds."""
+    base = extension_host(tmp_path / "base")
+    host = extension_host(tmp_path / "host")
+    edit(host, SCHEMA_PLACE, _items_under(keyword))
+    edit(host, DATA_PLACE, _DATA_EDITS[data_edit])
+    error = refusal(host)
+    # the refusal of the lint: one E520 of step 13 whose lines each name the schema file at fault (its shape for every ANNOT line)
+    assert (error.code, error.owner) == ("E520", STEP_13)
+    (line,) = lines(error)
+    assert line.startswith(f"ANNOT-03 {SCHEMA_PLACE} {TABLES_POINTER}: ") and f'only under "{keyword}" at {TABLES_POINTER}/{keyword}' in line, line
+    # the lead's ruling (a): under "not", data whose items meet the moved item schema break the schema as written
+    # (§10.2.1.4), and the data file keeps its own finding, as under every ANNOT refusal (data validation still runs)
+    data_breaks_the_schema = keyword == "not" and data_edit == "none"
+    assert _new_findings(base, host) == {("E520", error.file), *((("E520", DATA_PLACE),) if data_breaks_the_schema else ())}
+
+
+@pytest.mark.parametrize("keyword", ["not", "if"])
+def test_a_link_standing_only_under_not_or_if_is_refused_with_one_line_naming_the_keyword(host: Path, keyword: str) -> None:
+    """RR3 #1: before, round 2 read a link under ``not`` as a link of the node (the p46n case); the ruling reverses it.  No
+    silent drop: one line on the schema file that names the keyword and the way out."""
+    edit(host, SCHEMA_PLACE, lambda schema: tables(schema)["items"].update(_PLACED[keyword]))
+    error = refusal(host)
+    assert (error.code, error.owner) == ("E520", STEP_13)
+    assert lines(error) == [
+        f"ANNOT-05 {SCHEMA_PLACE} {TABLES_POINTER}/items/{keyword}/properties/relies_on: x-link 'relies_on' stands only under "
+        f'"{keyword}" at {TABLES_POINTER}/items/{keyword}, which describes no item; move it to the item, or to "then"/"else"'
+    ]
+
+
+# --- DEVSPEC-365: a definition shared by many paths is walked once per place -------------------------------------------
+
+def _diamonds(count: int, end: dict[str, Any] | None = None) -> Change:
+    """A chain of *count* diamonds below the table item: ``d_i`` reaches ``d_(i+1)`` through two ``$ref``s, ``d_count`` is *end*."""
+    def change(schema: dict[str, Any]) -> None:
+        defs = schema.setdefault("$defs", {})
+        for index in range(count):
+            defs[f"d{index}"] = {"allOf": [{"$ref": f"#/$defs/d{index + 1}"}, {"$ref": f"#/$defs/d{index + 1}"}]}
+        defs[f"d{count}"] = end if end is not None else {}
+        tables(schema)["items"]["allOf"].append({"$ref": "#/$defs/d0"})
+
+    return change
+
+
+def _visits(host: Path, monkeypatch: pytest.MonkeyPatch) -> int:
+    """How many schema objects the walk of the kinds (``HostWalk``) enters to read the kinds of *host*."""
+    from specdev_tools.registry import annotation_scan
+
+    count = 0
+    inner = annotation_scan.HostWalk._visit_inner
+
+    def counted(self: Any, *args: Any) -> None:
+        nonlocal count
+        count += 1
+        inner(self, *args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(annotation_scan.HostWalk, "_visit_inner", counted)
+        load_kind_registry(str(ROOT), str(spec_of(host)))
+    return count
+
+
+def test_a_chain_of_diamonds_is_walked_in_time_linear_in_its_length(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DEVSPEC-365: the walk guarded each path, so each diamond doubled the work (fix-a: 1.17 s at 16, a hang near 30).
+    Each (schema, place) is walked once: eight more diamonds add a few visits each, not 2^16 - 2^8."""
+    short = extension_host(tmp_path / "short")
+    edit(short, SCHEMA_PLACE, _diamonds(8))
+    long = extension_host(tmp_path / "long")
+    edit(long, SCHEMA_PLACE, _diamonds(16))
+    assert _visits(long, monkeypatch) - _visits(short, monkeypatch) <= 8 * 8
+
+
+def test_thirty_diamonds_end_well_under_a_second(host: Path) -> None:
+    """DEVSPEC-365, the ticket's size: before, spec-check in effect hung."""
+    import time
+
+    edit(host, SCHEMA_PLACE, _diamonds(30))
+    started = time.perf_counter()
+    graph = graph_of(host)
+    assert time.perf_counter() - started < 1.0 and TABLE in graph.by_id
+
+
+def test_a_link_reached_through_a_shared_definition_by_two_paths_is_one_link_of_the_node(host: Path) -> None:
+    """DEVSPEC-365: walking each (schema, place) once keeps what the walk gives: the link the end of the diamonds declares
+    is one link of the table, read from the data as before, and the nodes are those of the example."""
+    before = {node.id for node in graph_of(host).nodes}
+    edit(host, SCHEMA_PLACE, _diamonds(3, _RELIES_ON))
+    edit(host, DATA_PLACE, lambda document: table(document).__setitem__("relies_on", ["tp-does-not-exist"]))
+    registry = load_kind_registry(str(ROOT), str(spec_of(host)))
+    (table_kind,) = [decl for decl in host_kinds(registry) if decl.kind == "table"]
+    assert [link.field for link in table_kind.links].count("relies_on") == 1
+    graph = graph_of(host)
+    assert {node.id for node in graph.nodes} == before
+    assert ("relies_on", "tp-does-not-exist") in [(link.field, link.target) for link in graph.by_id[TABLE].links]
+
+
+def _integrity_lookups(host: Path, monkeypatch: pytest.MonkeyPatch) -> int:
+    """How many ``$ref``s the canonical-integrity check reads (``RefReader.target``) on *host*."""
+    from specdev_tools.canonical.integrity import validate_canonical_integrity
+    from specdev_tools.core.host_schemas import RefReader
+
+    count = 0
+    target = RefReader.target
+
+    def counted(self: Any, *args: Any, **kwargs: Any) -> Any:
+        nonlocal count
+        count += 1
+        return target(self, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(RefReader, "target", counted)
+        validate_canonical_integrity(str(ROOT), str(spec_of(host)))
+    return count
+
+
+def test_the_canonical_integrity_check_reads_a_chain_of_diamonds_in_time_linear_in_its_length(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """DEVSPEC-365, the other walk of spec-check: integrity's walk of the schema of each value took each path of the
+    diamonds (7.1 s of spec-check's 8.8 s at 14).  It reads the schemas through the one walk (``SchemaReader.in_place``)."""
+    short = extension_host(tmp_path / "short")
+    edit(short, SCHEMA_PLACE, _diamonds(8))
+    long = extension_host(tmp_path / "long")
+    edit(long, SCHEMA_PLACE, _diamonds(16))
+    per_value = 8 * 2  # eight more diamonds, two $refs each, read once for each value of a table
+    values = 200  # far above the values of the example's tables
+    assert _integrity_lookups(long, monkeypatch) - _integrity_lookups(short, monkeypatch) <= per_value * values

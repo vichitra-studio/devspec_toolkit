@@ -13,6 +13,7 @@ from ..canonical.registry import CanonicalRegistry
 from ..core.errors import SpecError, make_error
 from ..core.json_utils import find_schema_dir, schema_documents, schema_ref_resolver
 from ..core.loaders import read_json_object
+from ..graph.gitview import host_root_of, relative_inside
 from .linter_utils import (
     build_lint_graph,
     collect_ids_and_refs,
@@ -74,18 +75,22 @@ def lint_hallucinations(
             canon_dir=canon_dir,
             project_canon_dir=project_canon_dir,
             require_manifest_schema_registration=require_manifest_schema_registration,
+            name_root=host_root_of(spec_dir, git_root),
         )
         if preflight_errors:
             return list(dict.fromkeys(preflight_errors))
     canon = CanonicalRegistry.load(root, canon_dir=canon_dir, project_canon_dir=project_canon_dir)
     if canon.load_errors:
         return list(dict.fromkeys(canon.load_errors))
-    known_command_prefixes = _load_command_prefixes(root, project_canon_dir=project_canon_dir)
+    known_command_prefixes = _load_command_prefixes(
+        root, project_canon_dir=project_canon_dir, spec_dir=spec_dir, name_root=host_root_of(spec_dir, git_root)
+    )
     # Load canonical stages; fall back to hardcoded KNOWN_STAGES
     canon_stages = load_canonical_stages(canon_root)
     active_stages = canon_stages if canon_stages else KNOWN_STAGES
     nfr_ids = _load_nfr_ids(spec_dir)
-    if nfr_ids is None:
+    if nfr_ids is None and not os.path.exists(os.path.join(spec_dir, "07_nfrs.json")):
+        # only an absent file is noted: a present one that cannot be read is the file validator's finding (RR3 #8)
         errors.append(make_error("W570", "GRACEFUL_SKIP nfr_refs 07_nfrs.json_absent"))
     for path in iter_json(spec_dir):
         try:
@@ -255,21 +260,25 @@ class SchemaResolverCtx:
 def _load_command_prefixes(
     repo_root: str,
     project_canon_dir: str | None = None,
+    spec_dir: str | None = None,
+    name_root: str | None = None,
 ) -> set[str]:
+    """The command prefixes allowed: the defaults, the toolkit's allowlist and the project's.  A warning names a file
+    relative to *spec_dir* when it lies inside it, else relative to *name_root* (the git root) when it lies inside that,
+    else relative to the toolkit, so that no absolute path of the host is printed (RR3 #5)."""
     prefixes = set(DEFAULT_COMMAND_PREFIXES)
-    _merge_prefixes_from_file(
-        os.path.join(repo_root, "tools", "command_prefixes.json"),
-        prefixes,
-    )
+    toolkit_file = os.path.join(repo_root, "tools", "command_prefixes.json")
+    toolkit_named = (relative_inside(name_root, toolkit_file) if name_root else None) or os.path.relpath(toolkit_file, repo_root)
+    _merge_prefixes_from_file(toolkit_file, prefixes, toolkit_named)
     if project_canon_dir:
-        _merge_prefixes_from_file(
-            os.path.join(project_canon_dir, "command_prefixes.json"),
-            prefixes,
-        )
+        project_file = os.path.join(project_canon_dir, "command_prefixes.json")
+        named = (relative_inside(spec_dir, project_file) if spec_dir else None) or project_file
+        _merge_prefixes_from_file(project_file, prefixes, named)
     return prefixes
 
 
-def _merge_prefixes_from_file(cfg_path: str, prefixes: set[str]) -> None:
+def _merge_prefixes_from_file(cfg_path: str, prefixes: set[str], named: str) -> None:
+    """Add the ``allowed_prefixes`` of the file *cfg_path* to *prefixes*; a warning names the file *named*."""
     if not os.path.exists(cfg_path):
         return
     try:
@@ -278,20 +287,20 @@ def _merge_prefixes_from_file(cfg_path: str, prefixes: set[str]) -> None:
     except (OSError, json.JSONDecodeError, ValueError, TypeError) as exc:
         print(
             f"warning: hallucination-lint failed to load command-prefix allowlist "
-            f"at {cfg_path} ({type(exc).__name__}); using defaults only.",
+            f"at {named} ({type(exc).__name__}); using defaults only.",
             file=sys.stderr,
         )
         return
     if not isinstance(data, dict):
         print(
-            f"warning: hallucination-lint ignored {cfg_path}: it must be a JSON object; using defaults only.",
+            f"warning: hallucination-lint ignored {named}: it must be a JSON object; using defaults only.",
             file=sys.stderr,
         )
         return
     values = data.get("allowed_prefixes", [])
     if not isinstance(values, list):
         print(
-            f"warning: hallucination-lint ignored {cfg_path}: "
+            f"warning: hallucination-lint ignored {named}: "
             f"'allowed_prefixes' must be a list of strings.",
             file=sys.stderr,
         )
@@ -424,8 +433,8 @@ def _check_existing_structures_paths(rel: str, data: Any, path_root: str) -> lis
 
 
 def _load_nfr_ids(spec_dir: str) -> set[str] | None:
-    """The ``nfr_id``s of ``07_nfrs.json``; ``None`` (the check is skipped, W570) when the file is absent or cannot be
-    read as an object with a list ``nfrs``: the file validator reports such a file (DEVSPEC-362)."""
+    """The ``nfr_id``s of ``07_nfrs.json``; ``None`` (the check is skipped) when the file is absent (W570) or cannot be
+    read as an object with a list ``nfrs`` (in silence: the file validator reports such a file; DEVSPEC-362, RR3 #8)."""
     data = read_json_object(os.path.join(spec_dir, "07_nfrs.json"))
     nfrs = data.get("nfrs", []) if data is not None else None
     if not isinstance(nfrs, list):

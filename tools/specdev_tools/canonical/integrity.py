@@ -31,6 +31,7 @@ from ..core.loaders import iter_spec_artifacts
 from ..core.registry import SchemaRegistry, get_shared_registry
 from ..core.step_paths import EXTENSION_STEP, is_extension_file
 from ..graph.ownership import stamp_file_owner
+from ..registry.annotations import SchemaReader, SchemaRefs
 from ..validation.linter_utils import is_resolved_canonical_ref as _is_resolved_ref
 
 
@@ -758,27 +759,36 @@ def _schema_items(
     return None
 
 
+_CANDIDATE_KEYWORDS = ("allOf", "anyOf", "oneOf")
+"""The keywords whose schemas may describe a value of the data (``anyOf``/``oneOf``: any one branch may be the one it meets)."""
+
+
+class _NoRefs:
+    """The references of no registry: a ``$ref`` names nothing (the walk then reads the schema as written)."""
+
+    @staticmethod
+    def resolve(ref: str, uri: str = "", holder: Any = None) -> None:
+        return None
+
+
 def _schema_candidates(
     schema_node: Any,
     schema_registry: SchemaRegistry | None = None,
     current_schema_uri: str | None = None,
 ) -> list[tuple[dict[str, Any], str | None]]:
-    resolved, resolved_uri = _resolve_schema_node(schema_node, schema_registry, current_schema_uri)
-    if not isinstance(resolved, dict):
-        return []
-    out = [(resolved, resolved_uri)]
-    for key in ("allOf", "anyOf", "oneOf"):
-        values = resolved.get(key)
-        if isinstance(values, list):
-            for value in values:
-                out.extend(
-                    _schema_candidates(
-                        value,
-                        schema_registry=schema_registry,
-                        current_schema_uri=resolved_uri,
-                    )
-                )
-    return out
+    """*schema_node* and every schema it reaches through ``$ref`` and ``_CANDIDATE_KEYWORDS``, each once, with its base URI.
+
+    The one walk of the schemas applied in place (``SchemaReader.in_place``): a definition that many paths reach (a chain
+    of diamonds) is read once, not once per path (DEVSPEC-365).
+    """
+    refs: Any = _NoRefs()
+    if schema_registry is not None:
+        try:
+            refs = SchemaRefs(schema_registry)
+        except CannotDetermineSpecification:  # a schema of the store names no dialect: validating the file reports it (E521)
+            pass
+    found = SchemaReader(refs).in_place(schema_node, current_schema_uri or "", _CANDIDATE_KEYWORDS)
+    return [(candidate, base or current_schema_uri) for candidate, base in found]
     if isinstance(schema, dict):
         return schema
     return None

@@ -21,12 +21,19 @@ from jsonschema.exceptions import _WrappedReferencingError  # type: ignore[attr-
 from ..core.errors import SpecError, make_error
 from ..core.registry import SchemaRegistry, get_schema_validator, get_shared_registry
 from .registry import (
+    canon_file_name,
     compose_modular_manifest,
     iter_dicts,
     merge_manifest_data,
     normalise_label,
     read_json_file,
 )
+
+CANON_MANIFEST_FILE = "manifest.json"
+CANON_ALIASES_FILE = "aliases.json"
+CANON_KINDS_DIR = "kinds"
+"""The files of a canon folder this lint reads and checks against their schemas: the manifest, the aliases and each
+``kinds/*.json`` (``is_checked_by_the_canon_lint``)."""
 
 CANON_ALIASES_SCHEMA_URI = "vc:canon:aliases"
 CANON_KIND_SCHEMA_URI = "vc:canon:kind"
@@ -38,24 +45,33 @@ def lint_canon_dir(
     canon_dir: str = "canon",
     require_manifest_schema_registration: bool = True,
     schema_registry_root: str | None = None,
+    *,
+    name_root: str | None = None,
 ) -> list[SpecError]:
+    """The findings of the canon folder *canon_dir* of *repo_root*.
+
+    A finding names a file relative to *name_root* (the git root of the host) when the folder lies inside it, else
+    relative to *repo_root*: no absolute path of the host is printed, and the toolkit's ``canon/manifest.json`` of a
+    submodule host reads ``devspec_toolkit/canon/manifest.json``, apart from the project's (RR3 #5).
+    """
     root = Path(os.path.abspath(repo_root))
     canon_root = root / canon_dir
+    names = _name_base(root, canon_root, name_root)
     if not canon_root.exists():
-        return [make_error("E520", f"UNRESOLVED_INPUT canon directory not found: {canon_root}. "
+        return [make_error("E520", f"UNRESOLVED_INPUT canon directory not found: {canon_file_name(canon_root, names)}. "
                     f"Expected 'canon' (toolkit core) or use --spec-root for project canon. "
                     f"For submodule deployments: specdev canonical-lint canon --repo-root ./devspec_toolkit --spec-root ./spec")]
-    manifest_path = root / canon_dir / "manifest.json"
-    aliases_path = canon_root / "aliases.json"
-    kinds_dir = canon_root / "kinds"
+    manifest_path = canon_root / CANON_MANIFEST_FILE
+    aliases_path = canon_root / CANON_ALIASES_FILE
+    kinds_dir = canon_root / CANON_KINDS_DIR
     sr_root = Path(os.path.abspath(schema_registry_root)) if schema_registry_root else root
     registry_path = sr_root / "tools" / "schema_registry.json"
     fallback_registry_path = sr_root / "schema_registry.json"
 
     errs: list[SpecError] = []
-    manifest = read_json_file(manifest_path, errs, "invalid_manifest") if manifest_path.exists() else None
-    aliases_doc = read_json_file(aliases_path, errs, "invalid_aliases") if aliases_path.exists() else None
-    kind_docs = _load_kind_docs(kinds_dir, errs) if kinds_dir.exists() else []
+    manifest = read_json_file(manifest_path, errs, "invalid_manifest", names) if manifest_path.exists() else None
+    aliases_doc = read_json_file(aliases_path, errs, "invalid_aliases", names) if aliases_path.exists() else None
+    kind_docs = _load_kind_docs(kinds_dir, errs, names) if kinds_dir.exists() else []
     canonical_docs_present = manifest is not None or aliases_doc is not None or bool(kind_docs)
 
     schema_registry = _load_schema_registry_if_available(sr_root, errs)
@@ -72,25 +88,25 @@ def lint_canon_dir(
     if schema_registry is not None:
         if manifest is not None:
             if _schema_uri_registered(schema_registry, CANON_MANIFEST_SCHEMA_URI):
-                errs.extend(_validate_doc_schema(schema_registry, manifest, manifest_path, CANON_MANIFEST_SCHEMA_URI))
+                errs.extend(_validate_doc_schema(schema_registry, manifest, canon_file_name(manifest_path, names), CANON_MANIFEST_SCHEMA_URI))
             elif require_manifest_schema_registration:
                 errs.append(
-                    make_error("E520", f"UNRESOLVED_INPUT schema_uri_not_registered uri={CANON_MANIFEST_SCHEMA_URI} file={manifest_path}")
+                    make_error("E520", f"UNRESOLVED_INPUT schema_uri_not_registered uri={CANON_MANIFEST_SCHEMA_URI} file={canon_file_name(manifest_path, names)}")
                 )
         if aliases_doc is not None:
-            errs.extend(_validate_doc_schema(schema_registry, aliases_doc, aliases_path, CANON_ALIASES_SCHEMA_URI))
+            errs.extend(_validate_doc_schema(schema_registry, aliases_doc, canon_file_name(aliases_path, names), CANON_ALIASES_SCHEMA_URI))
         for kind_file, kind_doc in kind_docs:
-            errs.extend(_validate_doc_schema(schema_registry, kind_doc, kind_file, CANON_KIND_SCHEMA_URI))
+            errs.extend(_validate_doc_schema(schema_registry, kind_doc, canon_file_name(kind_file, names), CANON_KIND_SCHEMA_URI))
 
     modular_present = aliases_doc is not None or bool(kind_docs)
     if not manifest_path.exists() and not modular_present:
         if errs:
             return errs
-        return [make_error("E520", f"UNRESOLVED_INPUT missing {manifest_path}")]
+        return [make_error("E520", f"UNRESOLVED_INPUT missing {canon_file_name(manifest_path, names)}")]
     if manifest is None and manifest_path.exists() and not modular_present:
         return errs
 
-    modular_manifest = compose_modular_manifest(aliases_doc, aliases_path, kind_docs, errs) if modular_present else None
+    modular_manifest = compose_modular_manifest(aliases_doc, aliases_path, kind_docs, errs, names) if modular_present else None
 
     if manifest is not None and modular_manifest is not None:
         errs.extend(_detect_manifest_modular_drift(manifest, modular_manifest, manifest_file=str(manifest_path.relative_to(root))))
@@ -225,13 +241,13 @@ def _validate_lifecycle(entry: dict[str, Any]) -> list[SpecError]:
     return errs
 
 
-def _load_kind_docs(kinds_dir: Path, errs: list[SpecError]) -> list[tuple[Path, dict[str, Any]]]:
+def _load_kind_docs(kinds_dir: Path, errs: list[SpecError], root: Path) -> list[tuple[Path, dict[str, Any]]]:
     docs: list[tuple[Path, dict[str, Any]]] = []
     if not kinds_dir.is_dir():
-        errs.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kinds_dir {kinds_dir}"))
+        errs.append(make_error("E520", f"UNRESOLVED_INPUT invalid_kinds_dir {canon_file_name(kinds_dir, root)}"))
         return docs
     for kind_file in sorted(kinds_dir.glob("*.json")):
-        doc = read_json_file(kind_file, errs, "invalid_kind_file")
+        doc = read_json_file(kind_file, errs, "invalid_kind_file", root)
         if doc is None:
             continue
         docs.append((kind_file, doc))
@@ -361,7 +377,7 @@ def _load_schema_registry_if_available(root: Path, errs: list[SpecError]) -> Sch
 def _validate_doc_schema(
     schema_registry: SchemaRegistry,
     data: dict[str, Any],
-    path: Path,
+    path: str,
     schema_uri: str,
 ) -> list[SpecError]:
     errs: list[SpecError] = []
@@ -394,12 +410,19 @@ def lint_canon_dirs(
     project_canon_dir: str | None = None,
     schema_registry_root: str | None = None,
     require_manifest_schema_registration: bool = True,
+    *,
+    name_root: str | None = None,
 ) -> list[SpecError]:
-    """Lint core canon and, if present, project canon. Returns combined errors."""
+    """Lint core canon and, if present, project canon. Returns combined errors.
+
+    The core canon's files are named from *name_root* (the git root) when they lie inside it; the project canon's,
+    from the folder that holds it (the spec folder): see ``lint_canon_dir``.
+    """
     errs = lint_canon_dir(
         repo_root,
         canon_dir=canon_dir,
         require_manifest_schema_registration=require_manifest_schema_registration,
+        name_root=name_root,
     )
     if project_canon_dir is not None:
         project_path = Path(os.path.abspath(project_canon_dir))
@@ -415,6 +438,28 @@ def lint_canon_dirs(
                 )
             )
     return errs
+
+
+def is_checked_by_the_canon_lint(canon_root: str, path: str) -> bool:
+    """Whether *path* is a file of the canon folder *canon_root* that this lint reads and checks against its schema.
+
+    The lint owns those files: a walk of the spec folder by the file validator leaves them to it, so a fault in one is
+    one finding, the lint's, which also skips the checks that read the canon.
+    """
+    inside = os.path.relpath(os.path.realpath(path), os.path.realpath(canon_root)).split(os.sep)
+    return inside in ([CANON_MANIFEST_FILE], [CANON_ALIASES_FILE]) or (
+        len(inside) == 2 and inside[0] == CANON_KINDS_DIR and inside[1].endswith(".json")
+    )
+
+
+def _name_base(root: Path, canon_root: Path, name_root: str | None) -> Path:
+    """The folder the files of *canon_root* are named from: *name_root* when the canon folder lies inside it (both read
+    through symlinks), else *root*."""
+    if name_root is not None:
+        inside = os.path.relpath(os.path.realpath(canon_root), os.path.realpath(name_root))
+        if inside != os.pardir and not inside.startswith(os.pardir + os.sep):
+            return Path(os.path.realpath(name_root))
+    return root
 
 
 def _schema_uri_registered(schema_registry: SchemaRegistry, schema_uri: str) -> bool:

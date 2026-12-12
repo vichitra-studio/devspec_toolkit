@@ -26,7 +26,7 @@ def effective_schema(
     resolve_ref: Callable[[dict], dict | None],
     *,
     include_conditionals: bool = False,
-    _seen: frozenset[str] = frozenset(),
+    _seen: frozenset[int] = frozenset(),
 ) -> dict:
     """Resolve ``$ref`` + merge ``allOf`` (+ optionally union ``oneOf``/``anyOf``/
     ``then``/``else`` branch properties) into a single navigable node.
@@ -77,14 +77,17 @@ def effective_schema(
         (but never into ``required``).  Defaults to ``False``.  ``merge_allof``
         calls it twice and adds the conditional-only
         properties under the allOf-only ones.
-    :param _seen: **Internal — do not pass.**  A frozenset of ``$ref`` strings
-        already resolved on the current recursion path.  Used as a cycle guard:
-        if a ``$ref`` string is encountered that is already in ``_seen``, the
-        branch is returned as an empty schema (``{"properties": {}, "required":
-        []}``) rather than recursing infinitely.  Copy-on-recurse semantics (via
-        frozenset union) ensure sibling branches do NOT share visited state, so
-        a ``$ref`` legitimately reused across two sibling branches resolves
-        correctly in both.
+    :param _seen: **Internal — do not pass.**  The identities of the schemas
+        the ``$ref`` keywords on the current recursion path resolved to (what a
+        ``$ref`` names, never its text: one text names two schemas under two
+        bases).  Used as a cycle guard: a ``$ref`` that resolves to a schema
+        already in ``_seen`` gives an empty schema (``{"properties": {},
+        "required": []}``) rather than recursing infinitely.  *resolve_ref*
+        must therefore return the same object for the same schema (a stored
+        document or a part of one, never a fresh copy).  Copy-on-recurse
+        semantics (via frozenset union) ensure sibling branches do NOT share
+        visited state, so a ``$ref`` legitimately reused across two sibling
+        branches resolves correctly in both.
     """
     base, conditional = _split_effective(node, resolve_ref, include_conditionals, _seen)
     for name, schema in conditional.items():
@@ -93,29 +96,26 @@ def effective_schema(
 
 
 def _split_effective(
-    node: dict, resolve_ref: Callable[[dict], dict | None], include_conditionals: bool, _seen: frozenset[str],
+    node: dict, resolve_ref: Callable[[dict], dict | None], include_conditionals: bool, _seen: frozenset[int],
 ) -> tuple[dict, dict[str, Any]]:
     """The node of ``effective_schema`` with its unconditional properties only, and the properties its conditional branches state.
 
     The second value is empty unless *include_conditionals*; among conditional branches the later one wins, and inside
     one branch its own declaration wins over a branch nested in it.
     """
-    carried: dict[str, Any] = {}  # the conditional properties of a target read through a $ref at its top
+    carried: dict[str, Any] = {}  # the conditional properties of the target of a $ref
     # --- Step 1: resolve $ref ---
-    # JSON Schema 2020-12: keywords beside ``$ref`` apply together with the
-    # target.  After the ref resolves to dict R, the effective node is R
-    # overlaid by the node's own keywords other than ``$ref``: a sibling value
-    # wins on collision; ``properties`` are unioned (sibling wins per key);
-    # ``required`` is the order-preserving union.  Composition keywords beside
-    # ``$ref`` (allOf/oneOf/anyOf/if/then/else) are NOT overlaid; the resolved
-    # dict's own composition keywords are the ones merged.
+    # JSON Schema 2020-12 (§8.2.3.1, §10.2.1): ``$ref`` applies in place, with
+    # every keyword beside it.  The target is made effective first, on the very
+    # object the resolver returned (a resolver may read a ``$ref`` at its top
+    # against the base in force where it stands, a nested ``$id``, which a copy
+    # no longer has); its own composition is merged there and its conditional
+    # properties are carried.  The node's keywords other than ``$ref`` are
+    # overlaid on it: a sibling value wins on collision; ``properties`` are
+    # unioned (sibling wins per key); ``required`` is the order-preserving
+    # union; the node's own composition keywords (allOf/oneOf/anyOf/if/then/
+    # else) are kept, and merged below as for any node.
     if "$ref" in node:
-        ref: str = node["$ref"]
-        if ref in _seen:
-            # Cycle guard: this $ref has already been resolved on the current
-            # recursion path.  Return an empty schema to break the cycle
-            # gracefully rather than crashing with RecursionError.
-            return {"properties": {}, "required": []}, {}
         resolved = resolve_ref(node)
         if not isinstance(resolved, dict):
             # Guard: resolver signalled it cannot resolve this $ref by returning
@@ -123,14 +123,16 @@ def _split_effective(
             # a harmless empty branch rather than crashing.  See resolve_ref
             # contract in the docstring — returning the input node is incorrect.
             return {"properties": {}, "required": []}, {}
-        if "$ref" in resolved:
-            # A $ref at the top of the target is resolved on the target itself, not on the copy below: the caller's
-            # resolver may read a $ref against the base in force where its holder stands (a nested "$id"), which a
-            # copy no longer has.  The result is the target's effective node; its conditional branches are carried.
-            resolved, carried = _split_effective(resolved, resolve_ref, include_conditionals, _seen | {ref})
-        merged: dict[str, Any] = dict(resolved)
+        if id(resolved) in _seen:
+            # Cycle guard: the schema this $ref names is already being made
+            # effective on the current path (keyed on what it names, not on its
+            # text: one text names two schemas under two bases).  Return an
+            # empty schema to break the cycle rather than crash with RecursionError.
+            return {"properties": {}, "required": []}, {}
+        target, carried = _split_effective(resolved, resolve_ref, include_conditionals, _seen | {id(resolved)})
+        merged: dict[str, Any] = dict(target)
         for key, value in node.items():
-            if key == "$ref" or key in _CONSUMED_KEYWORDS:
+            if key == "$ref":
                 continue
             if key == "properties" and isinstance(value, dict):
                 base_props = merged.get("properties")
@@ -146,7 +148,6 @@ def _split_effective(
             else:
                 merged[key] = value
         node = merged
-        _seen = _seen | {ref}
 
     # --- Step 2: build the base result ---
     # Start with all non-composition keys from the (possibly ref-resolved) node,

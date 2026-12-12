@@ -53,13 +53,13 @@ from typing import Any
 
 from specdev_tools.core.errors import make_error
 from specdev_tools.core.host_schemas import (
-    HOST_URI_PREFIX, data_file_of, extension_id_of, find_host_schemas, refused_schema_text, schema_file_of, schema_place_of,
+    HOST_URI_PREFIX, MAX_DEPTH, MAX_HOPS, NO_STACK_LEFT, data_file_of, extension_id_of, find_host_schemas, refused_schema_text, schema_file_of, schema_place_of,
 )
 from specdev_tools.core.registry import SchemaRegistry, get_shared_registry
 from specdev_tools.core.scope_helpers import as_dict, dict_items, str_items
 from specdev_tools.core.step_paths import EXTENSION_STEP, EXTENSIONS_DIR_NAME
 from specdev_tools.graph import kinds as toolkit_kinds
-from specdev_tools.graph.kinds import HostKindsRefused, KindDecl, KindRegistry, KindRegistryError
+from specdev_tools.graph.kinds import HostKindsNotChecked, HostKindsRefused, KindDecl, KindRegistry, KindRegistryError
 from specdev_tools.graph.model import Graph, Node
 from specdev_tools.graph.names import DERIVES_FROM, MITIGATED_BY, PART_OF, REALISES, REFINES, RELIES_ON, THIRD_PARTY, VERIFIED_BY, VERIFIER_ROLE
 from specdev_tools.registry.annotation_scan import HostWalk, ScanNode, step_of_schema_file
@@ -313,7 +313,10 @@ def _require_schema_files(repo_root: str, spec_root: str) -> None:
     name = next(iter(refused))
     place = f"{EXTENSIONS_DIR_NAME}/{name}"
     error = make_error("E520", refused_schema_text(name, refused[name]), place, file=place, owner=_OWNER)
-    raise HostKindsRefused(error, [f"{EXTENSIONS_DIR_NAME}/{other} {reason}" for other, reason in refused.items()])
+    lines = [f"{EXTENSIONS_DIR_NAME}/{other} {reason}" for other, reason in refused.items()]
+    if all(reason == NO_STACK_LEFT for reason in refused.values()):  # the caller's stack, not a file
+        raise HostKindsNotChecked(error, lines)
+    raise HostKindsRefused(error, lines)
 
 
 def _schemas_with_host_kinds(repo_root: str, spec_root: str) -> SchemaRegistry | None:
@@ -351,7 +354,30 @@ def host_entries(repo_root: str, spec_root: str) -> HostEntries:
     _require_schema_files(repo_root, spec_root)
     if _schemas_with_host_kinds(repo_root, spec_root) is None:
         return HostEntries()
-    return _entries_of(collect_annotations(repo_root, spec_root))
+    return _walked(repo_root, spec_root)
+
+
+_NOT_CHECKED = (
+    f"the extension schemas of the spec folder ({EXTENSIONS_DIR_NAME}/*.schema.json) were not checked in this call: reading "
+    f"the node kinds they declare needs more of the stack than this call has left (each is within the {MAX_DEPTH} levels "
+    f'and the {MAX_HOPS} "$ref"s in a row the toolkit follows). Nothing in them was found wrong; in this call no kind of an '
+    "extension is loaded and the graph of this spec is not built"
+)
+
+
+def _walked(repo_root: str, spec_root: str) -> HostEntries:
+    """The entries of the extension schemas of *spec_root* (``_entries_of``): the one place the walk of their kinds starts.
+
+    The folder check bounds the nesting the walk follows (``MAX_DEPTH`` levels) and the ``$ref`` chains it counts
+    (``MAX_HOPS``); a walk may still need more frames than its caller has left (a deep caller, or a walk that follows
+    more hops than ``_ref_chain`` counts), and that gives ``_NOT_CHECKED`` (``HostKindsNotChecked``, never remembered),
+    never a ``RecursionError``.
+    """
+    try:
+        return _entries_of(collect_annotations(repo_root, spec_root))
+    except RecursionError:
+        error = make_error("E520", _NOT_CHECKED, file=EXTENSIONS_DIR_NAME, owner=_OWNER)
+        raise HostKindsNotChecked(error, [_NOT_CHECKED]) from None
 
 
 def _entries_of(decls: AnnotationDecls) -> HostEntries:
@@ -485,10 +511,13 @@ def require_host_kinds(repo_root: str, spec_root: str) -> None:
 def _overlaid(base: KindRegistry, path: str, repo_root: str, spec_root: str) -> KindRegistry | KindRegistryError:
     """The toolkit's registry *base* (read from *path*) with the host kinds of *spec_root*, or the error that refuses its schemas (remembered like a result).
 
-    Extension schemas that declare no node add nothing: the answer is *base* itself.
+    Extension schemas that declare no node add nothing: the answer is *base* itself.  A walk its caller's stack cut
+    short (``HostKindsNotChecked``) is raised, never returned: it says nothing of the schemas, so it is not remembered.
     """
     try:
-        host = _entries_of(collect_annotations(repo_root, spec_root))
+        host = _walked(repo_root, spec_root)
+    except HostKindsNotChecked:
+        raise
     except KindRegistryError as error:
         return error
     if not host.files:

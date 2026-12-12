@@ -223,8 +223,9 @@ changes:
       registry-check no longer reports E622 for a registered root collection
       (plain name or first hop of a wide path) that is absent from a spec file,
       matching nested arrays (key not present); a present null, a collection
-      of the wrong shape, a file whose top level is not an object and a
-      missing id_field are still E622. Required presence stays with schema validation.
+      of the wrong shape and a missing id_field are still E622. A file whose
+      top level is not an object is not E622 either: its one finding is the
+      schema validation's. Required presence stays with schema validation.
     migration:
       action: none
 
@@ -3344,12 +3345,15 @@ changes:
       the folder or of the file itself; when its $ref reaches a refused
       schema of the folder (the words name that file); when its objects and arrays
       go down more than 100 levels; when its $refs go through more than 100
-      schemas in a row (DEVSPEC-355; a file within the 100 levels that a
-      caller with too little stack left cannot check is refused for that
-      cause, DEVSPEC-361); when a $dynamicRef resolves to nothing or closes an
-      in-place loop; and when a $ref into a JSON Schema meta-schema names
-      nothing. The refusal of a $ref to nothing names the keyword written and
-      counts the others in agreement.
+      schemas in a row (DEVSPEC-355); when a $dynamicRef resolves to nothing
+      or closes an in-place loop; and when a $ref into a JSON Schema
+      meta-schema names nothing. The refusal of a $ref to nothing names the
+      keyword written and counts the others in agreement. A file within the
+      100 levels that a caller with too little of the stack left cannot check
+      is said not checked in that call, with nothing in it found wrong, and so
+      is the walk of the kinds in the same case (one E520 on the folder); an
+      old tree is then E708 (... cannot be read in this call ...). None of
+      these is remembered, and none is a crash (DEVSPEC-361).
     breaking: false
     migration:
       action: none
@@ -3361,9 +3365,16 @@ changes:
       in spec-check, the step gate, validate-all and validate. In spec-check
       and validate-all every finding of the file validator (a schema line, a
       missing or unknown $schema, a finding of a step's deep checks) names its
-      file relative to the spec folder, as the finding's file does, so no
-      absolute path of the host is printed; validate <file> names the file as
-      it was typed (DEVSPEC-345, DEVSPEC-363).
+      file relative to the spec folder, as the finding's file does; so do the
+      other findings that named a file by its absolute path (a canon file
+      that cannot be read or fails its schema, a step file that is no JSON,
+      the seed manifest and a seed path, the command-prefix allowlist
+      warning, the trace lock's E760 and its three repair commands, status's
+      note on an unreadable file), and the step gate's run on the merge-base
+      tree prints no warning that names its temporary copy. No absolute path
+      of the host is printed by spec-check, validate-all or status; validate
+      <file> names the file as it was typed, in its messages and in the file
+      field of --json (DEVSPEC-345, DEVSPEC-363).
     breaking: false
     migration:
       action: none
@@ -3372,10 +3383,18 @@ changes:
     description: >
       spec-check and validate-all no longer crash when a step file's top level
       is no JSON object (an array, a string or a number), at the head or at
-      the merge-base: the file gets its one invalid_document_root_type finding,
-      the hallucination lint skips its NFR check (W570 GRACEFUL_SKIP) as for a
-      file that is no JSON, and the quality and glossary-drift lints skip the
-      file (DEVSPEC-362, DEVSPEC-364).
+      the merge-base: the file gets its one invalid_document_root_type finding.
+      The hallucination lint skips its NFR check in silence (W570 GRACEFUL_SKIP
+      only when the file is absent), the quality and glossary-drift lints and
+      registry-check (no E622) skip the file, and the trace-lock check does not
+      report the entries of its links as orphans (no E762). A seed manifest
+      whose top level is no object no longer crashes spec-check or status, and
+      the seed lint's finding on a manifest that breaks its schema is the file
+      validator's one finding (DEVSPEC-362, DEVSPEC-364). A file of the
+      project canon that the canon lint checks against its schema
+      (canon/manifest.json, canon/aliases.json, canon/kinds/*.json) is that
+      lint's one finding in spec-check and validate-all: the file validator's
+      walk of the spec folder leaves it to the lint.
     breaking: false
     migration:
       action: none
@@ -3398,7 +3417,11 @@ changes:
       named by a nested $id are followed, and a relative $ref at the top of
       such a schema (or of a schema of another file) is read against that
       schema's base, so json schema describes the field and json insert
-      creates an absent array the schema declares there.
+      creates an absent array the schema declares there. When the target of
+      a $ref itself holds $ref beside allOf, anyOf or oneOf, both are read,
+      as JSON Schema 2020-12 does: a field declared only in that allOf is
+      described, and an absent array declared there is created (json insert
+      refused it with E767 before).
     breaking: false
     migration:
       action: none
@@ -3411,7 +3434,25 @@ changes:
       fixture and job prove), or that names roles. A host derives_from,
       refines or mitigated_by carries built as the verb does in the toolkit,
       and a built key that contradicts the verb is refused. The id property of an
-      item is read through allOf at any depth.
+      item is read through allOf at any depth. An item and its links are read
+      through $ref, allOf, anyOf, oneOf, then, else and dependentSchemas only:
+      not and if describe no item (JSON Schema 2020-12, 10.2.1.4 and
+      10.2.2.1), so an x-node, an x-link or the items of a node that stand
+      only under one of them are refused with one line that names the
+      keyword. A link under not, read earlier in this release, is no longer
+      read.
+    breaking: false
+    migration:
+      action: none
+
+  - type: fix
+    description: >
+      The walk of the extension kinds and the canonical integrity check read
+      each schema once per place, so a schema whose definitions share
+      definitions (a chain of diamonds) no longer takes time exponential in
+      its length (DEVSPEC-365). A schema whose allOf applies one definition
+      twice to the same value still costs that in the JSON Schema validator
+      itself.
     breaking: false
     migration:
       action: none

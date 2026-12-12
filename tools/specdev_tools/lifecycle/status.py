@@ -27,7 +27,7 @@ from ..core.ambiguity_items import PLAN_ITEM_STEPS, AmbiguityItem, is_open, read
 from ..core.errors import FindingError, SpecError
 from ..core.plan_files import find_plan
 from ..core.step_order import load_step_order
-from ..graph.gitview import read_seed_texts
+from ..graph.gitview import read_seed_texts, relative_inside
 from ..graph.model import Graph, Node
 from ..graph.names import FIXTURE, ROW_DONE, ROW_IN_PROGRESS, RULE, VERIFIED_BY, link_targets
 from ..graph.ownership import CLOSE_OWNER
@@ -125,7 +125,9 @@ def _open_items(sc: StatusContext) -> Section:
         by_owner[f"step:{item.step}"].append(item.id or "(no id)")
     lines = [f"{owner}: {len(ids)} ({', '.join(ids)})" for owner, ids in sorted(by_owner.items())]
     if read.error is not None:
-        lines.append(f"the list may be incomplete: {read.error}")
+        # the file named relative to the spec folder, never by its absolute path (RR3 #5)
+        named = relative_inside(sc.spec_root, read.error.path) or read.error.path
+        lines.append(f"the list may be incomplete: {named}: {read.error.reason}")
     return Section("open_items", title, tuple(lines) or ("none",), {owner: ids for owner, ids in sorted(by_owner.items())})
 
 

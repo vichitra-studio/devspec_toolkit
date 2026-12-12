@@ -753,7 +753,7 @@ def main():
         # The messages name the file as it was typed (DEVSPEC-363); validate_file reads it by its absolute path.
         errs = validate_file(repo_root, args.file, project_canon_dir=project_canon_dir, git_root=git_root, spec_root=spec_root)
         if getattr(args, "json_output", False):
-            _json_exit(errs, "validate", {"file": file_path})
+            _json_exit(errs, "validate", {"file": args.file})  # as typed, as the messages name it (RR3 #5)
         else:
             _print_and_exit_if_errors(errs)
     elif args.cmd == "validate-all":

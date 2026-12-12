@@ -379,13 +379,13 @@ def test_empty_allof_returns_only_own_properties():
     assert result["required"] == ["own"]
 
 
-def test_ref_with_sibling_allof_merges_resolved_allof():
-    """A top-level node with both ``$ref`` and sibling ``allOf`` uses the RESOLVED
-    dict's allOf for merging — the original node's sibling allOf is discarded.
+def test_ref_with_sibling_allof_merges_both_allofs():
+    """A node with both ``$ref`` and a sibling ``allOf`` merges the resolved schema's ``allOf`` AND its own.
 
-    Pins the sibling-discard behavior: after $ref resolution, ``node`` becomes
-    the resolved dict, so any allOf on the *original* node is replaced by the
-    allOf (if any) from the resolved dict.
+    JSON Schema 2020-12 §8.2.3.1 and §10.2.1.1: ``$ref`` applies in place together with every keyword beside it, the
+    ``allOf`` included.  This test pinned the opposite (the sibling ``allOf`` discarded) until RR3 final #2 showed that
+    the discard refuses a right insert (``pdsA``); no toolkit schema has an ``allOf`` beside a ``$ref``
+    (``test_schema_ref_sibling_census``).
     """
     resolved_target = {
         "properties": {"from_ref": {"type": "string"}},
@@ -394,20 +394,14 @@ def test_ref_with_sibling_allof_merges_resolved_allof():
         ],
     }
     stub = make_stub_resolver({"vc:target": resolved_target})
-
-    # Original node has $ref + sibling allOf.  After resolution, node becomes
-    # resolved_target; its allOf (not the original sibling allOf) is merged.
-    original_sibling_allof_prop = {"properties": {"from_sibling_allof": {}}}
     node = {
         "$ref": "vc:target",
-        "allOf": [original_sibling_allof_prop],  # sibling — discarded after resolution
+        "allOf": [{"properties": {"from_sibling_allof": {}}}],
     }
     result = effective_schema(node, stub)
     assert "from_ref" in result["properties"], "resolved $ref props must appear"
     assert "from_ref_allof" in result["properties"], "resolved dict's allOf must be merged"
-    assert "from_sibling_allof" not in result["properties"], (
-        "original sibling allOf must be discarded after $ref resolution"
-    )
+    assert "from_sibling_allof" in result["properties"], "the node's own allOf beside the $ref applies too"
 
 
 def test_non_dict_resolver_return_yields_empty_schema():
@@ -865,3 +859,40 @@ def test_json_schema_keeps_the_declaration_of_a_property_a_condition_restates():
     assert probe("05_interface_contracts.json", ".apis[].errors[].code")["type"] == "string"
     connections = probe("02_system_sketch.json", ".connections")
     assert connections["type"] == "array" and connections["items"] is not None
+
+
+# ---------------------------------------------------------------------------
+# RR3 final #2 and #3: a target whose top holds $ref, and the cycle guard
+# ---------------------------------------------------------------------------
+
+def test_the_composition_beside_a_ref_at_the_top_of_a_target_applies_with_what_it_names():
+    """JSON Schema 2020-12 §10.2.1.1 and §8.2.3.1: in ``A = {"$ref": B, "allOf": [x]}`` both B and the ``allOf``
+    apply, whether A is the node or the target of a ``$ref``."""
+    schema_b = {"properties": {"y": {"type": "string"}}}
+    schema_a = {"$ref": "schema:B", "allOf": [{"properties": {"x": {"type": "string"}}}]}
+    stub = make_stub_resolver({"schema:A": schema_a, "schema:B": schema_b})
+    assert sorted(effective_schema(schema_a, stub)["properties"]) == ["x", "y"]
+    assert sorted(effective_schema({"$ref": "schema:A"}, stub)["properties"]) == ["x", "y"]
+
+
+@pytest.mark.parametrize("keyword", ["oneOf", "anyOf"])
+def test_the_conditional_branches_of_a_target_whose_top_holds_a_ref_are_carried(keyword):
+    """With conditionals, a property only a branch of the target states is navigable through the ``$ref`` to it."""
+    schema_b = {"properties": {"y": {"type": "string"}}}
+    schema_a = {"$ref": "schema:B", keyword: [{"properties": {"p": {"type": "string"}}}]}
+    stub = make_stub_resolver({"schema:A": schema_a, "schema:B": schema_b})
+    found = effective_schema({"$ref": "schema:A"}, stub, include_conditionals=True)
+    assert sorted(found["properties"]) == ["p", "y"], found
+
+
+def test_the_cycle_guard_is_keyed_on_what_a_ref_names_not_on_its_text():
+    """The same text names two schemas under two bases (here two stub entries told apart by the holder): following
+    one is no cycle for the other."""
+    inner = {"properties": {"deep": {"type": "string"}}}
+    outer = {"$ref": "#/a"}
+    by_holder = {id(outer): inner}
+
+    def resolve(node):
+        return by_holder.get(id(node), outer if node.get("$ref") == "#/a" else None)
+
+    assert sorted(effective_schema({"$ref": "#/a"}, resolve)["properties"]) == ["deep"]

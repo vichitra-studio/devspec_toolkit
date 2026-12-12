@@ -136,16 +136,18 @@ def orphan_entries(graph: Graph, lock: Lock) -> list[LockEntry]:
     link while the target node is gone (that is a resolver error of the holder's step).  An entry with a
     ``not_applicable`` holder or target is kept and ignored.  When two entries are for one link (a rename on one branch
     and an attest on the other, merged), the one stored under the old spelling of the target, not the id the link names
-    now, is the orphan.
+    now, is the orphan.  While a spec file cannot be read (``graph.load_errors``), an entry whose holder is in no node
+    of the graph is not an orphan either: the holder may be in that file, whose one finding is its E520 (RR3 #8).
     """
     declared = _declared_keys(graph)
+    unread = bool(graph.load_errors)
     by_link: dict[_LinkKey, list[LockEntry]] = {}
     for entry in lock.entries:
         by_link.setdefault((entry.source, entry.field, _canonical(graph, entry.target)), []).append(entry)
 
     def is_orphan(entry: LockEntry) -> bool:
         key = (entry.source, entry.field, _canonical(graph, entry.target))
-        if _is_out_of_play(graph, entry):
+        if _is_out_of_play(graph, entry) or (unread and entry.source not in graph.by_id):
             return False
         # one entry per link stays: the one stored under the id the link names, else the first
         kept = next((other for other in by_link[key] if other.target == key[2]), by_link[key][0])
